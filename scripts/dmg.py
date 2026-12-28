@@ -2,7 +2,7 @@
 files = ["dist/Perigee.app"]
 symlinks = {"Applications": "/Applications"}
 icon_locations = {"Perigee.app": (180, 180), "Applications": (480, 180)}
-hide_extensions = ["Perigee.app"]
+# Not hide_extensions: it labels the app in a way that breaks its signature.
 background = "scripts/art/dmg.tiff"
 window_rect = ((200, 200), (660, 420))
 default_view = "icon-view"

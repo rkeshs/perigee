@@ -14,4 +14,11 @@ rm -f scripts/art/dmg.tiff
 # What the app downloads to update itself.
 rm -f "dist/Perigee-$version-mac.zip"
 ditto -c -k --keepParent dist/Perigee.app "dist/Perigee-$version-mac.zip"
+# The app inside has to pass the check macOS makes, once it's been copied out.
+at=$(mktemp -d)
+hdiutil attach -nobrowse -readonly -mountpoint "$at/disk" "dist/Perigee-$version-mac.dmg" > /dev/null 2>&1
+cp -R "$at/disk/Perigee.app" "$at/"
+hdiutil detach "$at/disk" > /dev/null 2>&1
+codesign --verify --deep --strict "$at/Perigee.app"
+rm -r "$at"
 ls -la dist/Perigee-"$version"-mac.*
