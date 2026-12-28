@@ -1,0 +1,106 @@
+/// Slow work, done away from the window.
+namespace perigee.app
+
+/// One skill and the places to change it in.
+@derive(Eq)
+pub struct Item { targets: Vec<perigee.core.Target>, want: perigee.core.Wanted }
+
+@derive(Copy, Eq) pub enum Verb { Install, Update, Remove, Fix }
+
+@derive(Eq)
+pub enum Job {
+    Check { turn: u64, places: Vec<perigee.core.Place> }
+    Find { turn: u64, words: str }
+    Popular
+    /// Looks for what Perigee needs on this computer.
+    Tools
+    About { hit: perigee.core.Hit }
+    Face { owner: str }
+    Change { verb: Verb, items: Vec<Item>, saying: str }
+    Undo { change: perigee.core.Change }
+}
+
+@derive(Eq)
+pub enum Done {
+    Checked { turn: u64, places: Vec<perigee.core.Place>, found: Vec<perigee.core.Finding>, git: bool }
+    Found { turn: u64, hits: Option<Vec<perigee.core.Hit>> }
+    Popular { hits: Option<Vec<perigee.core.Hit>> }
+    Tools { git: bool }
+    About { key: str, text: str }
+    Face { owner: str, file: Option<str> }
+    /// One skill of several has been started, or has ended well or badly.
+    Step { name: str, ended: Option<bool> }
+    Changed { left: u64, verb: Verb, saying: str, change: perigee.core.Change, copies: Vec<(str, str)>, worked: Vec<str>, failed: Vec<str>, why: str }
+    Undone { all: bool }
+}
+
+pub fn work(move job: Job, base: str, done: std.sync.Channel<Done>, stop: std.sync.Channel<bool>) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let repos = std.path.join(base, "repos")
+    match move job {
+        .Check { turn, places } => { let git = perigee.core.has_git(); let found = if git { perigee.core.check_updates(places, repos) } else { [] }; .Checked { turn, places, found, git } }
+        .Tools => .Tools { git: perigee.core.has_git() }
+        .Find { turn, words } => {
+            let hits = if perigee.core.repo_in(words) is .Some(source) { perigee.core.skills_in(source, repos) }
+                else { perigee.core.search(words) }
+            .Found { turn, hits }
+        }
+        .Popular => .Popular { hits: top(perigee.core.popular()) }
+        .About { hit } => .About { key: "${hit.source}/${hit.name}", text: perigee.core.about(hit, repos) }
+        .Face { owner } => .Face { file: perigee.core.avatar(owner, base), owner }
+        .Change { verb, items, saying } => change(verb, items, saying, base, repos, done, stop)
+        .Undo { change } => .Undone { all: perigee.core.undo(move change) }
+    }
+}
+
+/// Enough of the popular list to browse. Every publisher in it needs a picture.
+priv fn top(hits: Option<Vec<perigee.core.Hit>>) -> Option<Vec<perigee.core.Hit>> {
+    let .Some(all) = hits else { return .None }
+    let out: Vec<perigee.core.Hit> = []
+    for h in all { if out.len() < 60 { out.push(h.clone()) } }
+    .Some(out)
+}
+
+/// Makes each change in turn. One that fails is taken back by itself and doesn't stop the rest.
+/// Being told to stop only counts between skills, so none is left half-changed.
+priv fn change(verb: Verb, items: Vec<Item>, saying: str, base: str, repos: str, done: std.sync.Channel<Done>, stop: std.sync.Channel<bool>) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let all = perigee.core.Change {}
+    let worked: Vec<str> = []
+    // The place and name of each copy that's now the newest.
+    let copies: Vec<(str, str)> = []
+    let failed: Vec<str> = []
+    let why = ""
+    let trash = std.path.join(base, "trash/${std.sys.Clock.wall().ns}")
+    let asked: Vec<str> = []
+    let left: Vec<str> = []
+    let stopped = false
+    for i in 0..items.len() {
+        let it = items[i]
+        let starts = i == 0 || items[i - 1].want.name != it.want.name
+        if starts && i > 0 && !stopped { stopped = stop.try_recv() is .Ok(_) }
+        if stopped { if !left.contains(it.want.name) { left.push(it.want.name.clone()) }; continue }
+        if starts { let _ = done.send(.Step { name: it.want.name.clone(), ended: .None }) }
+        let dirs = perigee.core.Dirs { cache: repos.clone(), trash: std.path.join(trash, "$i"), asked: asked.contains(it.want.source) }
+        asked.push(it.want.source.clone())
+        let r: Result<perigee.core.Change, perigee.core.Problem> = match verb {
+            .Install => try perigee.core.install(it.targets, it.want, dirs)
+            .Update => try perigee.core.update(it.targets, it.want, dirs)
+            .Remove => try perigee.core.remove(it.targets, it.want.name, dirs)
+            .Fix => try perigee.core.show_claude(it.targets, it.want.name)
+        }
+        match move r {
+            .Ok(c) => { for t in it.targets { copies.push((t.path.clone(), it.want.name.clone())) }; for s in move c.steps { all.steps.push(move s) }; if !worked.contains(it.want.name) { worked.push(it.want.name.clone()) } }
+            .Err(p) => { why = p.message(); if !failed.contains(it.want.name) { failed.push(it.want.name.clone()) } }
+        }
+        if i + 1 == items.len() || items[i + 1].want.name != it.want.name { let _ = done.send(.Step { name: it.want.name.clone(), ended: .Some(!failed.contains(it.want.name)) }) }
+    }
+    .Changed { left: left.len(), verb, saying: saying.clone(), change: move all, copies, worked, failed, why }
+}
+
+/// Clears out what earlier runs moved aside, once it's a week old.
+pub fn tidy(base: str) needs { std.sys.Fs, std.sys.Clock } {
+    let trash = std.path.join(base, "trash")
+    for e in std.sys.Fs.list(trash) ?? [] {
+        let made = std.num.parse_i64(e.name) ?? 0
+        if made > 0 && std.sys.Clock.wall().ns - made > 604_800_000_000_000 { let _ = try std.sys.Fs.remove_tree(std.path.join(trash, e.name)) }
+    }
+}

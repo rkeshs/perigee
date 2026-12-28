@@ -1,0 +1,865 @@
+/// The screens.
+namespace perigee.app
+
+const FIND: str = "find"
+
+const ASK: str = "ask"
+
+/// The search box on the open page. Discover's is a different one, with its own words.
+pub fn search_id(t: Tab) -> ui.Id { ui.key("root").child("window").child("main").child("bar").child("box").child(if t == .Discover { ASK } else { FIND }) }
+
+/// Whether the open page has its search box on screen, with nothing over it.
+pub fn has_search(m: Model) -> bool {
+    if m.first_run || !m.reading.is_empty() || m.ask.is_some() || m.offer.is_some() || m.tab == .Settings { return false }
+    if m.tab == .Discover || m.filtering() { return true }
+    for r in m.rows { if m.belongs(r) { return true } }
+    false
+}
+
+/// Every page's search, in the same place: under the title, as wide as the list.
+priv fn search_bar(m: Model, s: Scene, mut v: ui.View<Msg>, hint: str) {
+    let l = s.look
+    let online = m.tab == .Discover
+    let words = if online { m.query.clone() } else { m.find.clone() }
+    let field = v.style(ui.Style { bg: .Some(l.card), radius: 7.0, border_w: 1.0, border: .Some(l.line), pad: ui.Insets { left: 11.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+    let typed = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(if words.is_empty() { l.t3 } else { l.t1 }), caret_ink: .Some(if s.caret { l.t1 } else { l.t1.with_alpha(0.0) }), bg: .Some(l.card), pad: ui.Insets { left: 1.0, top: 3.0, right: 4.0, bottom: 3.0 } })
+    let keys = txt(mut v, 12.0, ui.FACE_REGULAR, l.t3)
+    v.col("bar", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 10.0 } }) { mut v =>
+        v.row("box", ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center, style: field }) { mut v =>
+            icon(mut v, "i", s.icons.search, 15.0, 0.6)
+            // A sliver of space, so the cursor doesn't sit on the first letter.
+            let label = "\u{2009}$hint"
+            let spec = ui.FieldSpec { h: .Fixed { pt: 23.0 }, style: typed }
+            if online { v.field(ASK, label, words, spec) { move text => Msg.Asked(move text) } } else { v.field(FIND, label, words, spec) { move text => Msg.Typed(move text) } }
+            // Up and down move through the list without leaving the box.
+            v.on_key(.Down, ui.Mods {}, .Step(1))
+            v.on_key(.Up, ui.Mods {}, .Step(-1))
+            if words.is_empty() { v.text("k", shortcut(s.mac, "K"), keys); gap(mut v, "kg", 1.0) }
+            else { icon_button(mut v, "x", s.icons.x, false, s, if online { Msg.Asked("") } else { Msg.Typed("") }) }
+        }
+    }
+}
+
+priv fn nav(mut v: ui.View<Msg>, key: str, image: ui.ImageId, label: str, n: str, on: bool, s: Scene, move msg: Msg) { nav_in(mut v, key, image, label, n, on, 212.0, s.look, move msg) }
+
+priv fn nav_in(mut v: ui.View<Msg>, key: str, image: ui.ImageId, label: str, n: str, on: bool, w: f32, l: Look, move msg: Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0), radius: 7.0, bg: .Some(if on { l.side_on } else { l.side.with_alpha(0.0) }), hover_bg: .Some(if on { l.side_on } else { l.side_hover }) })
+    let a = txt(mut v, 13.0, ui.FACE_REGULAR, l.t1)
+    let b = txt(mut v, 13.0, ui.FACE_REGULAR, l.t3)
+    // What's left beside the edges, the icon and the number.
+    let side = if n.is_empty() { 0.0 } else { v.measure_text(n, ui.Font.sized(13.0, ui.FACE_REGULAR)) + 9.0 }
+    let name = fitted(mut v, label, 13.0, ui.FACE_REGULAR, w - 44.0 - side)
+    v.row(key, ui.Box { h: .Fixed(30.0), gap: 9.0, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        if image.is_none() { loader(mut v, "i", 16.0, l) } else { icon(mut v, "i", image, 16.0, 0.8) }
+        line(mut v, "l", name, 17.0, a)
+        if !n.is_empty() { v.text("n", n, b) }
+    }
+}
+
+priv fn sidebar(m: Model, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let side = v.style(ui.Style { bg: .Some(l.side), clip_children: true })
+    let head = txt(mut v, 12.0, ui.FACE_SEMIBOLD, l.t2)
+    let quiet = txt(mut v, 13.0, ui.FACE_REGULAR, l.t2)
+    let hint = txt(mut v, 12.0, ui.FACE_REGULAR, l.t3)
+    let edge = v.style(ui.Style { bg: .Some(l.line) })
+    v.stack("side", ui.Box { w: .Fixed(232.0), h: .Fill, style: side }) { mut v =>
+        v.col("art", ui.Box { h: .Fill, justify: .End }) { mut v => v.image("img", ui.Size { w: 232.0, h: 320.0 }, if l.light { s.art.side_light } else { s.art.side_dark }) }
+        v.col("nav", ui.Box { h: .Fill, pad: ui.Insets { left: 10.0, top: s.top, right: 10.0, bottom: 10.0 }, gap: 1.0 }) { mut v =>
+            let old: u64 = 0
+            let global: u64 = 0
+            for r in m.rows { if !r.old.is_empty() { old += 1 }; if r.at.contains(0) { global += 1 } }
+            nav(mut v, "all", s.icons.layers, "All skills", "${m.rows.len()}", m.tab == .All, s, .Open(.All))
+            nav(mut v, "global", s.icons.globe, "Global", "$global", m.tab == .Global, s, .Open(.Global))
+            nav(mut v, "updates", s.icons.download, "Updates", if m.checking && old == 0 { "…" } else if old == 0 { "" } else { "$old" }, m.tab == .Updates, s, .Open(.Updates))
+            nav(mut v, "discover", s.icons.compass, "Discover", "", m.tab == .Discover, s, .Open(.Discover))
+            v.row("ph", ui.Box { pad: ui.Insets { left: 9.0, top: 12.0, right: 0.0, bottom: 2.0 }, align: .Center }) { mut v =>
+                v.text("p", "Projects", head)
+                v.space()
+                icon_button(mut v, "add", s.icons.plus, false, s, .AddProjects)
+            }
+            if m.places.len() < 2 {
+                v.col("none", ui.Box { h: .Fill, pad: ui.Insets.xy(9.0, 4.0), gap: 12.0 }) { mut v =>
+                    v.text("t", if m.set.folders.is_empty() { "Choose the folder you keep your projects in." } else { "No projects found. Try another folder." }, quiet)
+                    button(mut v, "b", "Add a folder", .Plain, s, .AddProjects)
+                }
+            } else {
+                v.stack("fading", ui.Box { h: .Fill }) { mut v =>
+                v.scroll("projects", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 22.0 } }) { mut v =>
+                    let group = ""
+                    for i in 1..m.places.len() {
+                        let up = std.path.file_name(std.path.parent(m.places[i].path) ?? "") ?? ""
+                        if up != group {
+                            group = up.clone()
+                            v.row("g$i", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("t", group, hint) }
+                        }
+                        let n: u64 = 0
+                        for k in m.places[i].skills { if k.on_disk() { n += 1 } }
+                        nav(mut v, m.places[i].path, s.icons.folder, m.places[i].name, if n == 0 { "" } else { "$n" }, m.tab == .One(i), s, .Open(.One(i)))
+                    }
+                }
+                // Rows fade out above the picture instead of being cut in half.
+                let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: l.side.with_alpha(0.0), to: l.side, vertical: true }) })
+                v.col("fade", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("f", ui.Box { h: .Fixed(26.0), style: fade }); v.decorative() }
+                }
+            }
+            gap(mut v, "sky", 78.0)
+            v.row("foot", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                nav_in(mut v, "scan", if m.busy.is_empty() && !m.checking { s.art.dark.refresh } else { ui.ImageId.none() }, if !m.busy.is_empty() { m.doing() } else if m.checking { "Checking for updates" } else { "Rescan" }, "", false, 180.0, Look.on_picture(), .Rescan)
+                icon_button_in(mut v, "set", s.art.dark.settings, false, Look.on_picture(), .Open(.Settings))
+            }
+        }
+        v.row("edge", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("e", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge }) }
+    }
+}
+
+priv fn row_style(mut v: ui.View<Msg>, on: bool, s: Scene) -> ui.StyleId {
+    let l = s.look
+    v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0), radius: 10.0, bg: .Some(if on { l.on } else { l.bg }), hover_bg: .Some(if on { l.on_hover } else { l.hover }) })
+}
+
+/// The width left for words in a list's row, beside the picture and `right`.
+priv fn row_room(mut v: ui.View<Msg>, right: f32) -> f32 { std.num.max(v.vp().w - 232.0 - 341.0 - 48.0 - 44.0 - 12.0 - right, 60.0) }
+
+priv fn wide(mut v: ui.View<Msg>, text: str, size: f32) -> f32 { v.measure_text(text, ui.Font.sized(size, ui.FACE_MEDIUM)) }
+
+priv fn skill_row(m: Model, i: u64, s: Scene, mut v: ui.View<Msg>) {
+    let r = m.rows[i]
+    let l = s.look
+    let st = row_style(mut v, m.picked == r.name, s)
+    let name = txt(mut v, 13.5, ui.FACE_SEMIBOLD, l.t1)
+    let sub = txt(mut v, 12.5, ui.FACE_REGULAR, l.t2)
+    let side = txt(mut v, 13.0, ui.FACE_REGULAR, l.t3)
+    let about = if !r.about.is_empty() { r.about.clone() } else if r.source.is_empty() { "Made by you" } else { "From ${r.source}" }
+    let updates = m.tab == .Updates
+    let old_in = if updates { "Old in ${m.name_places(r.old, 1)}" } else { "" }
+    let lives: str = if m.tab is .One(p) { if r.missing.contains(p) { "Missing" } else if r.old.contains(p) { "Old version" } else { "" } } else { m.lives(r) }
+    let right = if updates { wide(mut v, old_in, 13.0) + 12.0 + wide(mut v, "Update", 13.0) + 22.0 } else { wide(mut v, lives, 13.0) }
+    let room = row_room(mut v, right)
+    let title = fitted(mut v, r.name, 13.5, ui.FACE_SEMIBOLD, room)
+    let blurb = fitted(mut v, about, 12.5, ui.FACE_REGULAR, room)
+    v.row(r.name, ui.Box { h: .Fixed(54.0), gap: 12.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Pick(i))
+        face(mut v, "face", r.source, r.name, 32.0, s)
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            line(mut v, "n", title, 18.0, name)
+            line(mut v, "a", blurb, 17.0, sub)
+        }
+        let here_missing = if m.tab is .One(p) { r.missing.contains(p) } else { false }
+        if m.tab == .Updates {
+            if m.stage(r.name, .Update) != .Done { v.text("where", old_in, side) }
+            action(mut v, "b", "Update", "Updated", .Plain, m.stage(r.name, .Update), s, .UpdateRow(i))
+        } else if here_missing {
+            if m.in_bulk(.Install) { action(mut v, "b", "Missing", "Restored", .Plain, m.stage(r.name, .Install), s, .Tick) } else { v.text("where", "Missing", side) }
+        } else if m.tab is .One(p) {
+            v.text("where", if r.old.contains(p) { "Old version" } else { "" }, side)
+        } else {
+            v.text("where", m.lives(r), side)
+        }
+    }
+}
+
+/// Stands in for a button while its work is being done.
+priv fn working(mut v: ui.View<Msg>, s: Scene) {
+    v.row("working", ui.Box { w: .Fixed(60.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v => loader(mut v, "l", 18.0, s.look) }
+}
+
+/// The button for one skill's action, or how that action is going.
+priv fn action(mut v: ui.View<Msg>, key: str, label: str, past: str, kind: Kind, stage: Stage, s: Scene, move msg: Msg) {
+    let l = s.look
+    match stage {
+        .Ready => button(mut v, key, label, kind, s, move msg)
+        .Blocked => still_button(mut v, key, label, l)
+        .Working => working(mut v, s)
+        .Waiting => { let t = txt(mut v, 13.0, ui.FACE_REGULAR, l.t3); v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center }) { mut v => v.text("t", "Waiting", t) } }
+        .Done => { let t = txt(mut v, 13.0, ui.FACE_REGULAR, l.t2); v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center }) { mut v => icon(mut v, "i", s.icons.check, 14.0, 0.8); v.text("t", past, t) } }
+        .Failed => { let t = txt(mut v, 13.0, ui.FACE_REGULAR, l.bad); v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center }) { mut v => v.text("t", "Failed", t) } }
+    }
+}
+
+/// How a run through several skills is going, with a way to end it.
+priv fn stopper(m: Model, s: Scene, mut v: ui.View<Msg>) {
+    v.row("run", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        loader(mut v, "l", 18.0, s.look)
+        let stopping = if m.progress is .Some(p) { p.stopping } else { false }
+        if stopping { still_button(mut v, "stop", "Stopping", s.look) } else { button(mut v, "stop", "Stop", .Plain, s, .Stop) }
+    }
+}
+
+/// A place with nothing in it. The words go in the open sky: above the Earth, or below the black
+/// hole.
+priv fn empty(mut v: ui.View<Msg>, title: str, text: str, action: str, s: Scene) {
+    let day = s.look.light
+    let big = txt(mut v, 22.0, ui.FACE_SEMIBOLD, if day { s.look.t1 } else { c(0xF4F4F6) })
+    let sub = txt(mut v, 13.0, ui.FACE_REGULAR, if day { s.look.t2 } else { c(0xB9BBC6) })
+    v.stack("empty", ui.Box { h: .Fill }) { mut v =>
+        backdrop(mut v, "space", if day { s.art.space_light } else { s.art.space }, 2400.0, 1500.0, .Center, .Start)
+        v.col("words", ui.Box { h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            gap(mut v, "top", if day { 110.0 } else { 390.0 })
+            v.text("t", title, big)
+            v.text("s", text, sub)
+            if !action.is_empty() {
+                gap(mut v, "ag", 8.0)
+                button(mut v, "a", action, .Main, s, .Open(.Discover))
+            }
+        }
+    }
+}
+
+/// A message in the middle of the page: something is loading, or a search came to nothing.
+priv fn middle(mut v: ui.View<Msg>, busy: bool, title: str, text: str, action: str, s: Scene, move msg: Msg) {
+    let big = txt(mut v, 15.0, ui.FACE_SEMIBOLD, s.look.t1)
+    let sub = txt(mut v, 13.0, ui.FACE_REGULAR, s.look.t2)
+    v.col("mid", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        if busy { loader(mut v, "load", 44.0, s.look); gap(mut v, "g", 6.0) }
+        v.text("t", title, big)
+        if !text.is_empty() { v.text("s", text, sub) }
+        if !action.is_empty() { gap(mut v, "ag", 6.0); button(mut v, "b", action, .Plain, s, move msg) }
+    }
+}
+
+/// Something about a skill that needs attention, with one button that deals with it.
+priv fn callout(mut v: ui.View<Msg>, key: str, image: ui.ImageId, title: str, text: str, action_name: str, past: str, kind: Kind, stage: Stage, s: Scene, move msg: Msg) {
+    let st = card(mut v, s)
+    let strong = txt(mut v, 13.0, ui.FACE_SEMIBOLD, s.look.t1)
+    let sub = txt(mut v, 13.0, ui.FACE_REGULAR, s.look.t2)
+    v.col(key, ui.Box { style: st, pad: ui.Insets { left: 14.0, top: 12.0, right: 12.0, bottom: 14.0 }, gap: 8.0 }) { mut v =>
+        v.row("top", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+            icon(mut v, "i", image, 16.0, 0.7)
+            v.text("t", title, strong)
+            v.space()
+            action(mut v, "b", action_name, past, kind, stage, s, move msg)
+        }
+        v.text("s", text, sub)
+    }
+}
+
+priv fn header(mut v: ui.View<Msg>, title: str, extra: str, s: Scene, action: str, move msg: Msg) {
+    let t = txt(mut v, 15.0, ui.FACE_SEMIBOLD, s.look.t1)
+    let p = txt(mut v, 13.0, ui.FACE_REGULAR, s.look.t3)
+    v.row("head", ui.Box { h: .Fixed(54.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 24.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+        v.text("t", title, t)
+        line(mut v, "p", extra, 17.0, p)
+        if !action.is_empty() { button(mut v, "b", action, .Plain, s, move msg) }
+    }
+}
+
+priv fn list(m: Model, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let any = false
+    for r in m.rows { if m.shows(r) { any = true } }
+    let filtering = m.filtering()
+    let title: str = match m.tab { .All => "All skills", .Global => "Global", .Updates => "Updates", .One(p) => m.places[p].name.clone(), _ => "" }
+    let extra: str = if filtering { "" } else { match m.tab { .One(p) => short_path(m.places[p].path, s.home), .Updates if any => if m.in_bulk(.Update) { m.doing() } else { "${count(m.old_skills(), "skill has", "skills have")} a newer version${if m.checking { ". Checking again" } else { "" }}" }, _ => "" } }
+    if m.tab == .Updates && m.in_bulk(.Update) {
+        let t = txt(mut v, 15.0, ui.FACE_SEMIBOLD, l.t1)
+        let p = txt(mut v, 13.0, ui.FACE_REGULAR, l.t2)
+        v.row("head", ui.Box { h: .Fixed(54.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 24.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v => v.text("t", title, t); line(mut v, "p", m.doing(), 17.0, p); stopper(m, s, mut v) }
+    } else if m.tab == .Updates && any && !filtering && (!m.busy.is_empty() || !m.can_download()) { header(mut v, title, extra, s, "", .Tick) }
+    else if m.tab == .Updates && any && !filtering { header(mut v, title, extra, s, "Update all", .UpdateAll) } else { header(mut v, title, extra, s, if any || filtering { "Find skills" } else { "" }, .Open(.Discover)) }
+    if any || filtering { search_bar(m, s, mut v, match m.tab { .Global => "Search global skills", .Updates => "Search updates", .One(p) => "Search in ${m.places[p].name}", _ => "Search your skills" }) }
+    if !any {
+        if filtering { middle(mut v, false, "Nothing here matches \"${m.find.trim()}\"", "It might be on skills.sh.", "Search skills.sh", s, .FindOnline); return }
+        match m.tab {
+            .Updates => {
+                if m.checking { middle(mut v, true, "Checking for updates", "", "", s, .Tick) }
+                else if !m.can_download() { middle(mut v, false, "Looking for updates needs Git", "It isn't on this computer yet. Everything already installed still works.", "Get Git", s, .GetGit) }
+                else if m.unchecked > 0 { empty(mut v, "No updates found", "Some skills couldn't be checked. Check your connection, then rescan.", "", s) }
+                else { empty(mut v, "Everything is up to date", "New versions show up here after a check.", "", s) }
+            }
+            .One(p) => empty(mut v, "No skills in ${m.places[p].name} yet", "Add one just for this project. Global skills already work here.", "Find skills", s)
+            .Global => empty(mut v, "No global skills yet", "A global skill works in every project.", "Find skills", s)
+            _ => empty(mut v, "No skills installed yet", "Skills teach your coding agents how to do specific jobs well.", "Find skills", s)
+        }
+        return
+    }
+    v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 16.0 } }) { mut v =>
+        if m.tab is .One(p) && !filtering {
+            let lost: u64 = 0
+            for r in m.rows { if r.missing.contains(p) { lost += 1 } }
+            if lost > 0 {
+                let st = card(mut v, s)
+                let strong = txt(mut v, 13.0, ui.FACE_SEMIBOLD, l.t1)
+                let sub = txt(mut v, 13.0, ui.FACE_REGULAR, l.t2)
+                v.row("lost", ui.Box { style: st, pad: ui.Insets.xy(14.0, 12.0), gap: 12.0, align: .Center }) { mut v =>
+                    icon(mut v, "i", s.icons.alert, 16.0, 0.7)
+                    v.col("w", ui.Box { gap: 2.0 }) { mut v =>
+                        let running = m.restoring == .Some(p) && m.in_bulk(.Install)
+                        v.text("a", if running { m.doing() } else if lost == 1 { "1 skill is missing" } else { "$lost skills are missing" }, strong)
+                        v.text("b", if running { if m.progress is .Some(g) { g.now.clone() } else { "" } } else { if m.can_download() { "This project lists them, but they aren't on this computer yet." } else { "Downloading them needs Git, which isn't on this computer yet." } }, sub)
+                    }
+                    if m.restoring == .Some(p) && m.in_bulk(.Install) { stopper(m, s, mut v) }
+                    else if m.restoring == .Some(p) && !m.busy.is_empty() { working(mut v, s) }
+                    else if !m.can_download() { button(mut v, "b", "Get Git", .Main, s, .GetGit) }
+                    else if m.busy.is_empty() { button(mut v, "b", "Restore all", .Main, s, .RestoreIn(p)) } else { still_button(mut v, "b", "Restore all", l) }
+                }
+                gap(mut v, "lg", 10.0)
+            }
+        }
+        for i in 0..m.rows.len() { if m.shows(m.rows[i]) { skill_row(m, i, s, mut v) } }
+    }
+}
+
+priv fn discover(m: Model, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let title = txt(mut v, 15.0, ui.FACE_SEMIBOLD, l.t1)
+    v.row("head", ui.Box { h: .Fixed(54.0), align: .Center, pad: ui.Insets { left: 24.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+        v.text("t", "Discover", title)
+        v.space()
+        if m.refreshing { v.row("wait", ui.Box { w: .Fixed(32.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v => loader(mut v, "l", 18.0, l) } }
+        else { icon_button(mut v, "again", s.icons.refresh, true, s, .Refresh) }
+    }
+    let name = txt(mut v, 13.5, ui.FACE_SEMIBOLD, l.t1)
+    let sub = txt(mut v, 12.5, ui.FACE_REGULAR, l.t2)
+    let side = txt(mut v, 13.0, ui.FACE_REGULAR, l.t3)
+    let head = txt(mut v, 12.0, ui.FACE_SEMIBOLD, l.t2)
+    let searching = !m.query.trim().is_empty()
+    search_bar(m, s, mut v, "Search skills.sh, or paste a GitHub link")
+    if !m.can_download() { needs_git(s, mut v) }
+    if m.hits.is_empty() { waiting(m, s, mut v); return }
+    v.scroll("hits", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 16.0 } }) { mut v =>
+        if !searching { banner(mut v, s) }
+        v.row("h", ui.Box { pad: ui.Insets { left: 12.0, top: if searching { 4.0 } else { 14.0 }, right: 12.0, bottom: 6.0 } }) { mut v =>
+            v.text("t", if searching { if perigee.core.repo_in(m.query) is .Some(r) { "In $r" } else { "Results from skills.sh" } } else { "Most installed on skills.sh" }, head)
+        }
+        for i in 0..m.hits.len() {
+            let h = m.hits[i]
+            let st = row_style(mut v, i == m.hit, s)
+            let have = if m.installed(h) is .Some(k) { !m.rows[k].at.is_empty() } else { false }
+            let installs = if h.installs > 0 { "${short_count(h.installs)} installs" } else { "" }
+            let right = wide(mut v, installs, 13.0) + 12.0 + (if have { wide(mut v, "Installed", 13.0) } else { wide(mut v, "Install", 13.0) + 22.0 })
+            let room = row_room(mut v, right)
+            let title = fitted(mut v, h.name, 13.5, ui.FACE_SEMIBOLD, room)
+            let from = fitted(mut v, h.source, 12.5, ui.FACE_REGULAR, room)
+            v.row("${h.source}/${h.name}", ui.Box { h: .Fixed(54.0), gap: 12.0, align: .Center, style: st }) { mut v =>
+                v.on_click(.PickHit(i))
+                face(mut v, "face", h.source, h.name, 32.0, s)
+                v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+                    line(mut v, "n", title, 18.0, name)
+                    line(mut v, "a", from, 17.0, sub)
+                }
+                if h.installs > 0 { v.text("c", "${short_count(h.installs)} installs", side) }
+                if have { v.text("have", "Installed", side) } else {
+                    let stage = m.stage(h.name, .Install)
+                    action(mut v, "b", "Install", "Installed", .Plain, if stage != .Ready && h.source != m.busy_from { .Blocked } else { stage }, s, .Install(i))
+                }
+            }
+        }
+    }
+}
+
+priv fn banner(mut v: ui.View<Msg>, s: Scene) {
+    let day = s.look.light
+    let big = txt(mut v, 18.0, ui.FACE_SEMIBOLD, if day { c(0x14233F) } else { c(0xF4F4F6) })
+    let small = txt(mut v, 13.0, ui.FACE_REGULAR, if day { c(0x3D5275) } else { c(0xC6C8D2) })
+    let ground = if day { c(0xE4EFFC) } else { c(0x05060A) }
+    let round = v.style(ui.Style { radius: 10.0, clip_children: true, bg: .Some(ground) })
+    // Keeps the words readable where a small window puts them over the picture.
+    let shade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ground.with_alpha(0.94), to: ground.with_alpha(0.0) }) })
+    v.stack("banner", ui.Box { h: .Fixed(150.0), style: round }) { mut v =>
+        backdrop(mut v, "img", if day { s.art.banner_light } else { s.art.banner }, 1800.0, 150.0, .End, .Start)
+        v.rect("shade", ui.Box { w: .Fixed(420.0), h: .Fill, style: shade })
+        v.col("w", ui.Box { max_w: 400.0, h: .Fill, justify: .Center, gap: 6.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            v.text("a", "Teach your agents something new", big)
+            v.text("b", "Skills other people have shared.", small)
+        }
+    }
+}
+
+/// Says why the install buttons are off, and offers the one thing that turns them on.
+priv fn needs_git(s: Scene, mut v: ui.View<Msg>) {
+    let st = card(mut v, s)
+    let strong = txt(mut v, 13.0, ui.FACE_SEMIBOLD, s.look.t1)
+    let sub = txt(mut v, 13.0, ui.FACE_REGULAR, s.look.t2)
+    v.col("needs", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 10.0 } }) { mut v =>
+        v.row("card", ui.Box { style: st, pad: ui.Insets.xy(14.0, 12.0), gap: 12.0, align: .Center }) { mut v =>
+            icon(mut v, "i", s.icons.alert, 16.0, 0.7)
+            v.col("w", ui.Box { gap: 2.0 }) { mut v => v.text("a", "Installing needs Git", strong); v.text("b", "You can still look around, and read or remove what you have.", sub) }
+            button(mut v, "b", "Get Git", .Main, s, .GetGit)
+        }
+    }
+}
+
+/// Discover with nothing to list: searching, nothing found, or no connection. In the middle.
+priv fn waiting(m: Model, s: Scene, mut v: ui.View<Msg>) {
+    let words = m.query.trim().clone()
+    let repo = perigee.core.repo_in(words)
+    v.col("wait", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 16.0 } }) { mut v =>
+        if words.is_empty() { banner(mut v, s) }
+        match m.found {
+            .None => middle(mut v, true, if words.is_empty() { "Loading popular skills" } else if repo is .Some(r) { "Looking in $r" } else { "Searching for \"$words\"" }, "", "", s, .Tick)
+            .Some(true) => middle(mut v, false, "Nothing found for \"$words\"", "Try another word, or paste a GitHub link.", "", s, .Tick)
+            .Some(false) if repo.is_some() && !m.can_download() => middle(mut v, false, "Opening a GitHub link needs Git", "It isn't on this computer yet.", "Get Git", s, .GetGit)
+            .Some(false) => middle(mut v, false, if repo is .Some(r) { "Couldn't open $r" } else { "Couldn't reach skills.sh" }, "Check your connection and the spelling, then try again.", "Try again", s, .Asked(m.query.clone()))
+        }
+    }
+}
+
+@derive(Copy, Eq) enum Spot { Here, Old, Missing, Absent }
+
+/// One place a skill is, or could be, with the one thing to do about it there.
+priv fn place_row(m: Model, p: u64, spot: Spot, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let item = txt(mut v, 13.0, if p == 0 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, l.t1)
+    let quiet = txt(mut v, 12.0, ui.FACE_REGULAR, l.t3)
+    let here = spot == .Here || spot == .Old
+    let name = fitted(mut v, m.places[p].name, 13.0, ui.FACE_REGULAR, if spot == .Old { 134.0 } else if here { 212.0 } else { 168.0 })
+    v.row_ix(p, ui.Box { h: .Fixed(if p == 0 { 50.0 } else { 40.0 }), gap: 10.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: if here { 7.0 } else { 6.0 }, bottom: 0.0 } }) { mut v =>
+        icon(mut v, "i", if p == 0 { s.icons.globe } else { s.icons.folder }, 16.0, 0.7)
+        if p == 0 {
+            v.col("w", ui.Box { gap: 1.0 }) { mut v => v.text("n", "Global", item); v.text("s", "Every project can use it", quiet) }
+        } else { line(mut v, "n", name, 17.0, item) }
+        let mine = !m.busy.is_empty() && m.busy_at == .Some(p)
+        // Being behind shows as the button that fixes it.
+        if spot == .Old && !mine { if m.busy.is_empty() && m.can_download() { button(mut v, "up", "Update", .Plain, s, .UpdateAt(p)) } else { still_button(mut v, "up", "Update", l) } }
+        if mine { v.row("busy", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v => loader(mut v, "l", 16.0, l) } }
+        else if here && !m.busy.is_empty() { v.row("rm", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "i", s.icons.trash, 15.0, 0.18) } }
+        else if here {
+            // Faint, because there's one on every row and it's rarely what someone came for.
+            let quiet_st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.on), pressed_bg: .Some(l.btn_down) })
+            v.row("rm", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: quiet_st }) { mut v => v.on_click(.Switch(p)); icon(mut v, "i", s.icons.trash, 15.0, 0.5) }
+        }
+        else { let word = if spot == .Missing { "Restore" } else { "Install" }; if m.busy.is_empty() && m.can_download() { button(mut v, "add", word, .Plain, s, .Switch(p)) } else { still_button(mut v, "add", word, l) } }
+    }
+}
+
+/// Where the skill is, and on request everywhere else it could go. A skill someone wrote by hand
+/// can't be downloaded, so for those there's nowhere else to offer.
+priv fn places(m: Model, r: Row, can_add: bool, s: Scene, mut v: ui.View<Msg>) {
+    let st = card(mut v, s)
+    let quiet = txt(mut v, 13.0, ui.FACE_REGULAR, s.look.t2)
+    let spots: Vec<Spot> = []
+    let bare = true
+    let rest: u64 = 0
+    for p in 0..m.places.len() {
+        let spot: Spot = if r.old.contains(p) && (m.stage(r.name, .Update) != .Done || (m.busy_at.is_some() && m.busy_at != .Some(p))) { .Old } else if r.at.contains(p) { .Here } else if r.missing.contains(p) { .Missing } else { .Absent }
+        if p > 0 && spot != .Absent { bare = false }
+        spots.push(spot)
+    }
+    let global = spots[0] != .Absent || can_add
+    if global { v.col("global", ui.Box { style: st }) { mut v => place_row(m, 0, spots[0], s, mut v) } }
+    if m.places.len() < 2 || (bare && !can_add) { return }
+    if global { gap(mut v, "pg", 10.0) }
+    v.col("places", ui.Box { style: st }) { mut v =>
+        let shown: u64 = 0
+        for p in 1..m.places.len() {
+            if spots[p] == .Absent && !can_add { continue }
+            if spots[p] == .Absent && !m.more && !(bare && p < 5) { rest += 1; continue }
+            if shown > 0 { hairline(mut v, "r$p", s) }
+            shown += 1
+            place_row(m, p, spots[p], s, mut v)
+        }
+        if rest > 0 || (m.more && can_add) {
+            if shown > 0 { hairline(mut v, "rm", s) }
+            let hover = v.style(ui.Style { hover_bg: .Some(s.look.hover), pad: ui.Insets.xy(12.0, 0.0) })
+            v.row("more", ui.Box { h: .Fixed(38.0), align: .Center, style: hover }) { mut v => v.on_click(.MorePlaces); v.text("t", if m.more { "Show fewer" } else { "Install in ${count(rest, "more project", "more projects")}" }, quiet) }
+        }
+    }
+}
+
+priv fn details(m: Model, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let name = ""
+    let source = ""
+    let about = ""
+    let row: Option<Row> = .None
+    if m.tab == .Discover {
+        if m.hit >= m.hits.len() { return }
+        let h = m.hits[m.hit]
+        name = h.name.clone()
+        source = h.source.clone()
+        about = ""
+        for (key, text) in m.hit_about { if key == "$source/$name" { about = if text.is_empty() { "Its description couldn't be loaded." } else { text.clone() } } }
+        if m.installed(h) is .Some(i) {
+            row = .Some(m.rows[i].clone())
+            // It's on disk already, so there's no need to wait for a download, or for Git.
+            if about.is_empty() { about = m.rows[i].about.clone() }
+        }
+    } else {
+        let .Some(i) = m.shown() else { return }
+        let r = m.rows[i]
+        name = r.name.clone()
+        source = r.source.clone()
+        about = if !r.about.is_empty() { r.about.clone() } else { "Restore this skill to read what it does." }
+        row = .Some(r.clone())
+    }
+    let r = row ?? Row { name: name.clone() }
+    let here = !r.at.is_empty() || (!r.missing.is_empty() && m.tab != .Discover)
+    let title = txt(mut v, 17.0, ui.FACE_SEMIBOLD, l.t1)
+    let sub = txt(mut v, 13.0, ui.FACE_REGULAR, l.t2)
+    let body = txt(mut v, 13.5, ui.FACE_REGULAR, l.t1)
+    let head = txt(mut v, 13.0, ui.FACE_SEMIBOLD, l.t1)
+    let item = txt(mut v, 13.0, ui.FACE_REGULAR, l.t1)
+    let edge = v.style(ui.Style { bg: .Some(l.line) })
+    v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
+    v.scroll("details", ui.Box { w: .Fixed(340.0), h: .Fill, pad: ui.Insets { left: 20.0, top: 24.0, right: 20.0, bottom: 24.0 } }) { mut v =>
+        v.row("top", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            face(mut v, "face", source, name, 46.0, s)
+            v.col("w", ui.Box { gap: 3.0 }) { mut v => v.text("n", name, title); v.text("s", if source.is_empty() { "Made by you" } else { source.clone() }, sub) }
+            if here && m.tab != .Discover {
+                if m.busy.is_empty() { icon_button(mut v, "rm", s.icons.trash, true, s, .AskRemove) }
+                else { v.row("rm", ui.Box { w: .Fixed(32.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v => if m.stage(name, .Remove) == .Working && m.busy_at.is_none() { loader(mut v, "l", 18.0, l) } else { icon(mut v, "i", s.icons.trash, 15.0, 0.2) } } }
+            }
+        }
+        gap(mut v, "g1", 16.0)
+        if about.is_empty() && !m.can_download() { v.text("about", "Reading about it before installing needs Git.", sub) }
+        else if about.is_empty() { v.row("wait", ui.Box { gap: 9.0, align: .Center }) { mut v => loader(mut v, "l", 16.0, l); v.text("t", "Loading its description", sub) } }
+        else { v.text("about", brief(about), body) }
+        let restore_here = if m.tab is .One(p) { r.missing.contains(p) } else { false }
+        if m.tab == .Discover && !here { gap(mut v, "g2", 16.0); v.row("acts", ui.Box {}) { mut v => action(mut v, "in", "Install globally", "Installed", .Main, if m.busy_at.is_some() && !m.busy.is_empty() { .Blocked } else { m.stage(name, .Install) }, s, .Install(m.hit)) } }
+        else if restore_here { gap(mut v, "g2", 16.0); v.row("acts", ui.Box {}) { mut v => if m.tab is .One(p) { action(mut v, "re", "Restore", "Restored", .Main, m.stage(name, .Install), s, .Switch(p)) } } }
+        else if !r.missing.is_empty() && r.old.is_empty() && m.tab != .Discover { gap(mut v, "g2", 16.0); v.row("acts", ui.Box {}) { mut v => action(mut v, "re", "Restore", "Restored", .Main, m.stage(name, .Install), s, .RestoreShown) } }
+        let scope = m.behind(r)
+        if !scope.is_empty() && !restore_here {
+            gap(mut v, "gu", 18.0)
+            let one = scope.len() == 1
+            let stage: Stage = if m.busy_at.is_some() && !m.busy.is_empty() { .Blocked } else { m.stage(name, .Update) }
+            let who = m.name_places(scope)
+            callout(mut v, "new", s.icons.download, if stage == .Done { "Up to date" } else { "New version" }, if stage == .Done { "$who ${if one { "has" } else { "have" }} the newest version now." } else { "$who ${if one { "is" } else { "are" }} behind." }, if one { "Update" } else { "Update all ${scope.len()}" }, "Updated", .Main, stage, s, if m.tab == .Discover { .UpdateRow(m.row(name) ?? 0) } else { .UpdateShown })
+        }
+        if !r.hidden.is_empty() {
+            gap(mut v, "g3", if scope.is_empty() { 18.0 } else { 10.0 })
+            callout(mut v, "warn", s.icons.alert, "Claude Code can't see it", "It's hidden in ${m.name_places(r.hidden)}.", "Fix", "Fixed", if scope.is_empty() { .Main } else { .Plain }, m.stage(name, .Fix), s, .FixClaude)
+        }
+        gap(mut v, "g4", 24.0)
+        v.text("where", if here { "Where it's installed" } else { "Install in" }, head)
+        gap(mut v, "g5", 8.0)
+        places(m, r, !source.is_empty(), s, mut v)
+        if m.tab != .Discover && !m.files.is_empty() {
+            let st = card(mut v, s)
+            let quiet = txt(mut v, 13.0, ui.FACE_REGULAR, l.t3)
+            gap(mut v, "g6", 24.0)
+            v.row("fh", ui.Box { align: .Center }) { mut v => v.text("t", "Files", head); v.space(); button(mut v, "b", s.reveal, .Plain, s, .ShowFiles) }
+            gap(mut v, "g7", 8.0)
+            v.col("files", ui.Box { style: st }) { mut v =>
+                let few = 6u64
+                let most = if m.files.len() <= few + 1 { m.files.len() } else if m.all_files { std.num.min(m.files.len(), 400) } else { few }
+                let flat = v.style(ui.Style { hover_bg: .Some(l.hover), pad: ui.Insets.xy(12.0, 0.0) })
+                let open = v.style(ui.Style { bg: .Some(l.on), pad: ui.Insets.xy(12.0, 0.0) })
+                for i in 0..most {
+                    let f = fitted(mut v, m.files[i], 13.0, ui.FACE_REGULAR, 274.0)
+                    if i > 0 { hairline(mut v, "h$i", s) }
+                    v.row("f$i", ui.Box { h: .Fixed(32.0), align: .Center, style: if m.files[i] == m.reading { open } else { flat } }) { mut v => v.on_click(.Read(i)); line(mut v, "t", f, 17.0, item) }
+                }
+                if m.files.len() > few + 1 {
+                    hairline(mut v, "hm", s)
+                    v.row("more", ui.Box { h: .Fixed(36.0), align: .Center, style: flat }) { mut v => v.on_click(.AllFiles); v.text("t", if m.all_files { "Show fewer" } else { "Show all ${m.files.len()} files" }, quiet) }
+                }
+            }
+        }
+    }
+}
+
+priv fn settings(m: Model, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let head = txt(mut v, 13.0, ui.FACE_SEMIBOLD, l.t1)
+    let item = txt(mut v, 13.0, ui.FACE_REGULAR, l.t1)
+    let sub = txt(mut v, 12.0, ui.FACE_REGULAR, l.t2)
+    let title = txt(mut v, 15.0, ui.FACE_SEMIBOLD, l.t1)
+    v.scroll("settings", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.col("in", ui.Box { max_w: 560.0, pad: ui.Insets { left: 24.0, top: 18.0, right: 24.0, bottom: 40.0 } }) { mut v =>
+            let st = card(mut v, s)
+            v.text("t", "Settings", title)
+            gap(mut v, "a0", 22.0)
+            v.text("h1", "Project folders", head)
+            gap(mut v, "a1", 8.0)
+            v.col("c1", ui.Box { style: st }) { mut v =>
+                for i in 0..m.set.folders.len() {
+                    let f = m.set.folders[i]
+                    let on: u64 = 0
+                    let off: u64 = 0
+                    for p in 1..m.places.len() { if inside(m.places[p].path, f) { on += 1 } }
+                    for p in m.set.hidden { if inside(p, f) { off += 1 } }
+                    v.row(f, ui.Box { pad: ui.Insets.xy(14.0, 10.0), gap: 8.0, align: .Center }) { mut v =>
+                        v.col("w", ui.Box { gap: 2.0 }) { mut v =>
+                            line(mut v, "a", short_path(f, s.home), 17.0, item)
+                            v.text("b", "${count(on, "project", "projects")}${if off == 0 { "" } else { ", $off left out" }}", sub)
+                        }
+                        button(mut v, "p", "Choose projects", .Plain, s, .ChooseProjects(i))
+                        icon_button(mut v, "x", s.icons.x, true, s, .RemoveFolder(i))
+                    }
+                    hairline(mut v, "r$i", s)
+                }
+                let hover = v.style(ui.Style { hover_bg: .Some(l.hover), pad: ui.Insets.xy(14.0, 0.0) })
+                v.row("add", ui.Box { h: .Fixed(42.0), gap: 10.0, align: .Center, style: hover }) { mut v =>
+                    v.on_click(.AddProjects)
+                    icon(mut v, "i", s.icons.folder_plus, 16.0, 0.7)
+                    v.text("t", if m.set.folders.is_empty() { "Add a folder" } else { "Add another folder" }, item)
+                }
+            }
+            gap(mut v, "a2", 22.0)
+            v.text("h2", "Keeping up to date", head)
+            gap(mut v, "a3", 8.0)
+            v.col("c2", ui.Box { style: st }) { mut v =>
+                v.row("auto", ui.Box { pad: ui.Insets.xy(14.0, 10.0), gap: 12.0, align: .Center }) { mut v =>
+                    v.col("w", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text("a", "Rescan automatically", item)
+                        v.text("b", "Adds new projects and drops deleted ones as it happens", sub)
+                    }
+                    toggle(mut v, "s", m.set.auto, s, .Auto)
+                }
+            }
+            gap(mut v, "a4", 22.0)
+            v.text("h3", "Appearance", head)
+            gap(mut v, "a5", 8.0)
+            v.col("c3", ui.Box { style: st }) { mut v =>
+                v.row("theme", ui.Box { pad: ui.Insets.xy(14.0, 8.0), gap: 6.0, align: .Center }) { mut v =>
+                    v.text("a", "Theme", item)
+                    v.space()
+                    choices(mut v, "pick", s, ["Match system", "Light", "Dark"], if m.set.system { 0 } else if m.set.light { 1 } else { 2 }, [Msg.MatchSystem, Msg.Theme(true), Msg.Theme(false)])
+                }
+            }
+            gap(mut v, "n0", 22.0)
+            v.text("h6", "What Perigee needs", head)
+            gap(mut v, "n1", 8.0)
+            v.col("c6", ui.Box { style: st }) { mut v =>
+                v.row("git", ui.Box { pad: ui.Insets.xy(14.0, 10.0), gap: 12.0, align: .Center }) { mut v =>
+                    v.col("w", ui.Box { gap: 2.0 }) { mut v => v.text("a", "Git", item); v.text("b", "Downloads skills and finds new versions of them", sub) }
+                    if m.can_download() { icon(mut v, "ok", s.icons.check, 15.0, 0.8); v.text("f", if m.git.is_some() { "Found" } else { "Looking" }, item) } else { button(mut v, "get", "Get Git", .Main, s, .GetGit) }
+                }
+            }
+            gap(mut v, "b0", 22.0)
+            v.text("h5", "About the name", head)
+            gap(mut v, "b1", 8.0)
+            v.row("name", ui.Box { style: st, pad: ui.Insets.xy(14.0, 12.0), gap: 14.0, align: .Center }) { mut v =>
+                v.image("i", ui.Size { w: 44.0, h: 44.0 }, if l.light { s.art.logo_light } else { s.art.logo_dark })
+                v.col("w", ui.Box { gap: 3.0 }) { mut v => v.text("m", MEANING, item); v.text("p", PROMISE, sub) }
+            }
+        }
+    }
+}
+
+priv fn dialog(m: Model, a: Ask, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let scrim = v.style(ui.Style { bg: .Some(l.scrim), overlay: true })
+    let pop = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, border_w: 1.0, border: .Some(l.tile_line), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.4, pad: ui.Insets.all(20.0) })
+    let title = txt(mut v, 16.0, ui.FACE_SEMIBOLD, l.t1)
+    let body = txt(mut v, 13.0, ui.FACE_REGULAR, l.t2)
+    let item = txt(mut v, 13.0, ui.FACE_REGULAR, l.t1)
+    v.col("scrim", ui.Box { h: .Fill, align: .Center, justify: .Center, style: scrim }) { mut v =>
+        // An open layer keeps the window's own shortcuts out, so it declares the ones it needs.
+        v.key(.Escape, ui.Mods {}, .Cancel)
+        v.key(.Enter, ui.Mods {}, .Confirm)
+        v.col("pop", ui.Box { w: .Fixed(400.0), gap: 8.0, style: pop }) { mut v =>
+            match a {
+                .Remove { name, keep } => {
+                    let both = false
+                    let n: u64 = 0
+                    if m.row(name) is .Some(i) { let r = m.rows[i]; both = r.at.contains(0) && r.at.len() > 1; n = if keep { r.at.len() - 1 } else { r.at.len() } }
+                    v.text("t", "Remove $name?", title)
+                    v.text("b", if m.row(name) is .Some(i) { "It's installed ${m.whereabouts(m.rows[i])}. If a project is shared through Git, it goes for your team too once you commit." } else { "" }, body)
+                    if both {
+                        v.row("keep", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v => toggle(mut v, "s", keep, s, .KeepGlobal); v.text("l", "Keep the global copy", item) }
+                    }
+                    gap(mut v, "g", 6.0)
+                    v.row("acts", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                        button(mut v, "no", "Cancel", .Plain, s, .Cancel)
+                        button(mut v, "yes", if n > 1 { "Remove from $n ${if keep || !both { "projects" } else { "places" }}" } else { "Remove" }, .Danger, s, .Confirm)
+                    }
+                }
+                .Replace { hit, places, from } => {
+                    let name = if hit < m.hits.len() { m.hits[hit].name.clone() } else { "" }
+                    let whose = if from.is_empty() { "one you made yourself" } else { "the one from $from" }
+                    v.text("t", "Replace your $name?", title)
+                    v.text("b", "${if places == [0] { "Global" } else { m.places[places[0]].name.clone() }} already has a skill with this name, $whose. Only one can be there. You can undo this afterwards.", body)
+                    gap(mut v, "g", 6.0)
+                    v.row("acts", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                        button(mut v, "no", "Cancel", .Plain, s, .Cancel)
+                        button(mut v, "yes", "Replace", .Main, s, .Confirm)
+                    }
+                }
+                .Overwrite { names, edited, .. } => {
+                    v.text("t", if edited.len() == 1 { "You've changed ${edited[0]}" } else { "You've changed ${edited.len()} of these skills" }, title)
+                    v.text("b", if edited.len() == 1 { "Updating replaces your changes with the new version. You can undo it afterwards." } else { "${std.text.join(edited, ", ")}. Updating replaces your changes with the new versions. You can undo it afterwards." }, body)
+                    gap(mut v, "g", 6.0)
+                    v.row("acts", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                        button(mut v, "no", "Cancel", .Plain, s, .Cancel)
+                        button(mut v, "yes", if names.len() == 1 { "Update anyway" } else { "Update all ${names.len()}" }, .Main, s, .Confirm)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The projects in a folder, each with a tick.
+priv fn offer_sheet(o: Offer, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let scrim = v.style(ui.Style { bg: .Some(l.scrim), overlay: true })
+    let pop = v.style(ui.Style { bg: .Some(l.pop), radius: 14.0, border_w: 1.0, border: .Some(l.tile_line), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.4, pad: ui.Insets.all(20.0) })
+    let title = txt(mut v, 16.0, ui.FACE_SEMIBOLD, l.t1)
+    let body = txt(mut v, 13.0, ui.FACE_REGULAR, l.t2)
+    let item = txt(mut v, 13.0, ui.FACE_REGULAR, l.t1)
+    let quiet = txt(mut v, 12.0, ui.FACE_REGULAR, l.t3)
+    let st = card(mut v, s)
+    let on = v.style(ui.Style { bg: .Some(l.accent), radius: 5.0 })
+    let off = v.style(ui.Style { bg: .Some(l.tile), radius: 5.0, border_w: 1.0, border: .Some(l.tile_line) })
+    let hover = v.style(ui.Style { hover_bg: .Some(l.hover), pad: ui.Insets.xy(12.0, 0.0) })
+    let n = o.found.len() - o.off.len()
+    v.col("scrim", ui.Box { h: .Fill, align: .Center, justify: .Center, style: scrim }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Cancel)
+        v.key(.Enter, ui.Mods {}, .AddOffer)
+        v.col("pop", ui.Box { w: .Fixed(480.0), gap: 6.0, style: pop }) { mut v =>
+            if o.found.is_empty() {
+                v.text("t", "No projects found", title)
+                v.text("b", "Nothing in ${short_path(o.folder, s.home)} is a Git repository or has skills.", body)
+            } else {
+                v.text("t", "Which projects do you want?", title)
+                v.text("b", "Found ${count(o.found.len(), "project", "projects")} in ${short_path(o.folder, s.home)}. Untick any you don't need.", body)
+                gap(mut v, "g0", 4.0)
+                v.scroll("list", ui.Box { h: .Fixed(std.num.min(o.found.len().to_f32() * 36.0, 324.0)), style: st }) { mut v =>
+                    for i in 0..o.found.len() {
+                        let path = o.found[i]
+                        let ticked = !o.off.contains(path)
+                        v.row(path, ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center, style: hover }) { mut v =>
+                            v.on_click(.Toggle(i))
+                            v.row("tick", ui.Box { w: .Fixed(17.0), h: .Fixed(17.0), align: .Center, justify: .Center, style: if ticked { on } else { off } }) { mut v => if ticked { icon(mut v, "i", s.art.dark.check, 13.0, 1.0) } }
+                            v.text("n", std.path.file_name(path) ?? path.clone(), item)
+                            v.space()
+                            v.text("p", std.path.file_name(std.path.parent(path) ?? "") ?? "", quiet)
+                        }
+                    }
+                }
+            }
+            gap(mut v, "g", 6.0)
+            v.row("acts", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                if !o.found.is_empty() { button(mut v, "all", if o.off.is_empty() { "Untick all" } else { "Tick all" }, .Quiet, s, .TickAll) }
+                v.space()
+                button(mut v, "no", "Cancel", .Plain, s, .Cancel)
+                if o.found.is_empty() { button(mut v, "other", "Choose another folder", .Main, s, .AddProjects) }
+                else if n > 0 { button(mut v, "yes", "Add ${count(n, "project", "projects")}", .Main, s, .AddOffer) }
+            }
+        }
+    }
+}
+
+priv fn notice(n: Notice, busy: bool, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let pop = v.style(ui.Style { bg: .Some(l.pop), radius: 10.0, border_w: 1.0, border: .Some(l.tile_line), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.35, pad: ui.Insets { left: 14.0, top: 7.0, right: 7.0, bottom: 7.0 }, fade_enter: true })
+    let t = txt(mut v, 13.0, ui.FACE_REGULAR, if n.bad { l.bad } else { l.t1 })
+    v.col("notices", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 24.0 }, style: layer }) { mut v =>
+        v.row("notice", ui.Box { w: .Hug, max_w: 520.0, gap: 10.0, align: .Center, style: pop }) { mut v =>
+            if busy { loader(mut v, "l", 16.0, l) }
+            v.text("t", n.text, t)
+            if busy { gap(mut v, "bg", 28.0); return }
+            if n.undo { button(mut v, "u", "Undo", .Plain, s, .Undo) }
+            icon_button(mut v, "x", s.icons.x, false, s, .Hush)
+        }
+    }
+}
+
+/// What the name means, on the first run and in Settings.
+const MEANING: str = "Perigee: the point in an orbit that's closest to Earth."
+const PROMISE: str = "Your skills, kept just as close."
+
+priv fn first_run(m: Model, s: Scene, mut v: ui.View<Msg>) {
+    let night = Scene { look: Look.of(false), icons: s.art.dark, art: s.art, faces: [], top: s.top, mac: s.mac, agents: [], likely: .None, home: "", reveal: "", page: Page {} }
+    let title = v.style(ui.Style { font: ui.Font { letter_spacing: -0.6, ..ui.Font.sized(31.0, ui.FACE_SEMIBOLD) }, color: .Some(c(0xF6F6F8)) })
+    let sub = txt(mut v, 14.5, ui.FACE_REGULAR, c(0xC6C8D2))
+    let head = txt(mut v, 13.0, ui.FACE_SEMIBOLD, c(0xF2F2F4))
+    let item = txt(mut v, 13.0, ui.FACE_REGULAR, c(0xF2F2F4))
+    let quiet = txt(mut v, 13.0, ui.FACE_REGULAR, c(0xA9ACB8))
+    let small = txt(mut v, 12.0, ui.FACE_REGULAR, c(0xA9ACB8))
+    let glass = v.style(ui.Style { bg: .Some(c(0x15161D, 0.86)), radius: 10.0, border_w: 1.0, border: .Some(c(0x3A3B45)), clip_children: true })
+    let rule = v.style(ui.Style { bg: .Some(c(0x30313A)) })
+    let names: [str; 5] = ["Claude Code", "Codex", "OpenCode", "Cursor", "Gemini CLI"]
+    let pics: [ui.ImageId; 5] = [s.art.dark.claude, s.art.dark.codex, s.art.dark.opencode, s.art.dark.cursor, s.art.dark.gemini]
+    let shade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: c(0x05060A, 0.85), to: c(0x05060A, 0.0) }) })
+    v.stack("first", ui.Box { h: .Fill }) { mut v =>
+        backdrop(mut v, "sky", s.art.first, 2600.0, 1600.0, .End, .Center)
+        let said = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_MEDIUM), color: .Some(c(0xF2F2F4)) })
+        v.col("name", ui.Box { h: .Fill, align: .End, justify: .End, gap: 4.0, pad: ui.Insets.xy(40.0, 34.0) }) { mut v => v.text("m", MEANING, said); v.text("p", PROMISE, sub) }
+        v.rect("shade", ui.Box { w: .Fixed(730.0), h: .Fill, style: shade })
+        v.col("in", ui.Box { w: .Fixed(500.0), h: .Fill, justify: .Center, pad: ui.Insets.xy(52.0, 20.0) }) { mut v =>
+            v.text("t", "Every agent skill you have, in one place", title)
+            gap(mut v, "g1", 10.0)
+            v.text("s", "See, install and remove skills for every agent and project.", sub)
+            gap(mut v, "g2", 26.0)
+            if !s.agents.is_empty() {
+                v.text("h1", "Agents found on this computer", head)
+                gap(mut v, "g3", 8.0)
+                v.col("agents", ui.Box { style: glass }) { mut v =>
+                    // Two to a row, which leaves room for the rest in a small window.
+                    for k in 0..(s.agents.len() + 1) / 2 {
+                        if k > 0 { v.rect("r$k", ui.Box { h: .Fixed(1.0), style: rule }) }
+                        v.row_ix(k, ui.Box { h: .Fixed(38.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                            for j in k * 2..std.num.min(k * 2 + 2, s.agents.len()) {
+                                v.row("a$j", ui.Box { w: .Fixed(184.0), gap: 11.0, align: .Center }) { mut v => icon(mut v, "i", pics[s.agents[j]], 17.0, 1.0); v.text("n", names[s.agents[j]], item) }
+                            }
+                        }
+                    }
+                }
+                gap(mut v, "g4", 24.0)
+            }
+            v.text("h3", "What Perigee needs", head)
+            gap(mut v, "g7", 8.0)
+            v.col("needs", ui.Box { style: glass }) { mut v =>
+                v.row("git", ui.Box { h: .Fixed(52.0), gap: 11.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+                    v.col("w", ui.Box { gap: 1.0 }) { mut v => v.text("a", "Git", item); v.text("b", if m.can_download() { "Downloads and updates skills" } else { "Without it you can't install or update" }, small) }
+                    if m.can_download() { if m.git.is_some() { icon(mut v, "ok", s.art.dark.check, 15.0, 0.9); v.text("f", "Found", item) } else { loader(mut v, "l", 16.0, night.look) } }
+                    else { button(mut v, "get", "Get Git", .Plain, night, .GetGit) }
+                }
+            }
+            gap(mut v, "g8", 24.0)
+            v.text("h2", "Where are your projects?", head)
+            gap(mut v, "g5", 8.0)
+            v.col("where", ui.Box { style: glass }) { mut v =>
+                if s.likely is .Some((path, n)) {
+                    v.row("l", ui.Box { h: .Fixed(44.0), gap: 11.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                        icon(mut v, "i", s.art.dark.folder, 16.0, 0.8)
+                        line(mut v, "p", short_path(path, s.home), 17.0, item)
+                        v.text("n", count(n, "project", "projects"), quiet)
+                    }
+                    v.rect("r", ui.Box { h: .Fixed(1.0), style: rule })
+                }
+                let hover = v.style(ui.Style { hover_bg: .Some(c(0x262731)), pad: ui.Insets.xy(14.0, 0.0) })
+                v.row("c", ui.Box { h: .Fixed(42.0), gap: 11.0, align: .Center, style: hover }) { mut v =>
+                    v.on_click(.AddProjects)
+                    icon(mut v, "i", s.art.dark.folder_plus, 16.0, 0.8)
+                    v.text("t", if s.likely.is_some() { "Choose another folder" } else { "Choose a folder" }, item)
+                }
+            }
+            gap(mut v, "g6", 24.0)
+            v.row("acts", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("p", "Your files stay on this computer. Search uses skills.sh, and updates and pictures come from GitHub.", .Fill, .Hug, small)
+                if s.likely.is_some() { button(mut v, "skip", "Skip", .Quiet, night, .Skip); button(mut v, "go", "Choose projects", .Main, night, .Begin) }
+                else { button(mut v, "skip", "Skip for now", .Main, night, .Skip) }
+            }
+        }
+    }
+}
+
+pub fn draw(m: Model, s: Scene, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(s.look.bg), color: .Some(s.look.t1) })
+    if m.first_run {
+        v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+            first_run(m, s, mut v)
+            if m.offer is .Some(o) { offer_sheet(o, s, mut v) }
+        }
+        return
+    }
+    let shows_details = if m.tab == .Discover { !m.hits.is_empty() } else if m.tab == .Settings { false } else { m.shown().is_some() }
+    // Dialogs and notices are layers over the window, so they never push it aside.
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.row("window", ui.Box { h: .Fill }) { mut v =>
+            sidebar(m, s, mut v)
+            v.col("main", ui.Box { h: .Fill }) { mut v =>
+                if !m.reading.is_empty() { reader(m, s, mut v) } else { match m.tab { .Settings => settings(m, s, mut v), .Discover => discover(m, s, mut v), _ => list(m, s, mut v) } }
+            }
+            if shows_details { details(m, s, mut v) }
+        }
+        if m.busy == "Undoing" { notice(Notice { text: "Undoing" }, true, s, mut v) } else if m.notice is .Some(n) { notice(n, false, s, mut v) }
+        if m.ask is .Some(a) { dialog(m, a, s, mut v) }
+        if m.offer is .Some(o) { offer_sheet(o, s, mut v) }
+    }
+    if m.offer.is_some() { return }
+    v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Find)
+    v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Rescan)
+    v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Open(.Settings))
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
+    v.key(.Escape, ui.Mods {}, .Cancel)
+    v.key(.Down, ui.Mods {}, .Step(1))
+    v.key(.Up, ui.Mods {}, .Step(-1))
+}

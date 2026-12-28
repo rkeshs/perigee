@@ -1,0 +1,263 @@
+/// Colours, pictures and the small pieces every screen is made of.
+namespace perigee.app
+
+@derive(Copy)
+pub struct Look {
+    light: bool
+    bg: ui.Color, side: ui.Color, card: ui.Color, pop: ui.Color
+    hover: ui.Color, on: ui.Color, on_hover: ui.Color
+    side_on: ui.Color, side_hover: ui.Color
+    line: ui.Color, tile: ui.Color, tile_line: ui.Color
+    t1: ui.Color, t2: ui.Color, t3: ui.Color
+    btn: ui.Color, btn_hover: ui.Color, btn_down: ui.Color, main_down: ui.Color, main: ui.Color, main_hover: ui.Color, main_ink: ui.Color
+    accent: ui.Color, off: ui.Color, bad: ui.Color, scrim: ui.Color
+}
+
+priv fn c(rgb: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+
+pub fn Look.of(light: bool) -> Look {
+    if light {
+        Look {
+            light, bg: c(0xFFFFFF), side: c(0xF3F3F5), card: c(0xF8F8F9), pop: c(0xFFFFFF)
+            hover: c(0xF5F5F7), on: c(0xEBEBEE), on_hover: c(0xE7E7EB), side_on: c(0xDFDFE3), side_hover: c(0xE9E9ED)
+            line: c(0xE4E4E8), tile: c(0xEDEDF0), tile_line: c(0xDADAE0), t1: c(0x1C1C20), t2: c(0x5C5C66), t3: c(0x6B6B75)
+            btn: c(0xFFFFFF), btn_hover: c(0xF3F3F6), btn_down: c(0xDEDEE4), main_down: c(0x5A5A64), main: c(0x1F1F24), main_hover: c(0x3A3A42), main_ink: c(0xFFFFFF)
+            accent: c(0x2468E8), off: c(0xCDCDD4), bad: c(0xC62F26), scrim: c(0x1E1E28, 0.35)
+        }
+    } else {
+        Look {
+            light, bg: c(0x1B1B1E), side: c(0x232327), card: c(0x242428), pop: c(0x2A2A2F)
+            hover: c(0x252529), on: c(0x343438), on_hover: c(0x38383D), side_on: c(0x3B3B41), side_hover: c(0x2E2E33)
+            line: c(0x313135), tile: c(0x323238), tile_line: c(0x46464D), t1: c(0xF2F2F4), t2: c(0xA9A9B2), t3: c(0x92929C)
+            btn: c(0x34343A), btn_hover: c(0x3E3E45), btn_down: c(0x54545D), main_down: c(0xAFAFB8), main: c(0xF2F2F4), main_hover: c(0xD6D6DB), main_ink: c(0x1B1B1E)
+            accent: c(0x3B7BF6), off: c(0x4A4A52), bad: c(0xFF7B72), scrim: c(0x000000, 0.6)
+        }
+    }
+}
+
+/// White on the sidebar's picture, in either theme.
+pub fn Look.on_picture() -> Look { Look { t1: c(0xFFFFFF), t3: c(0xDDE4F2), side: c(0x000000), side_hover: c(0xFFFFFF, 0.18), ..Look.of(false) } }
+
+@derive(Copy)
+pub struct Icons {
+    layers: ui.ImageId = ui.ImageId.none(), globe: ui.ImageId = ui.ImageId.none(), download: ui.ImageId = ui.ImageId.none()
+    compass: ui.ImageId = ui.ImageId.none(), folder: ui.ImageId = ui.ImageId.none(), folder_plus: ui.ImageId = ui.ImageId.none()
+    refresh: ui.ImageId = ui.ImageId.none(), settings: ui.ImageId = ui.ImageId.none(), search: ui.ImageId = ui.ImageId.none()
+    plus: ui.ImageId = ui.ImageId.none(), alert: ui.ImageId = ui.ImageId.none(), check: ui.ImageId = ui.ImageId.none()
+    trash: ui.ImageId = ui.ImageId.none(), x: ui.ImageId = ui.ImageId.none(), back: ui.ImageId = ui.ImageId.none()
+    claude: ui.ImageId = ui.ImageId.none(), codex: ui.ImageId = ui.ImageId.none(), opencode: ui.ImageId = ui.ImageId.none()
+    cursor: ui.ImageId = ui.ImageId.none(), gemini: ui.ImageId = ui.ImageId.none()
+}
+
+@derive(Copy)
+pub struct Art {
+    dark: Icons = Icons {}, light: Icons = Icons {}
+    side_dark: ui.ImageId = ui.ImageId.none(), side_light: ui.ImageId = ui.ImageId.none()
+    space: ui.ImageId = ui.ImageId.none(), first: ui.ImageId = ui.ImageId.none(), banner: ui.ImageId = ui.ImageId.none()
+    space_light: ui.ImageId = ui.ImageId.none(), banner_light: ui.ImageId = ui.ImageId.none()
+    logo_dark: ui.ImageId = ui.ImageId.none(), logo_light: ui.ImageId = ui.ImageId.none()
+}
+
+/// Everything drawing needs besides the model.
+pub struct Scene {
+    look: Look
+    icons: Icons
+    art: Art
+    /// Publishers' pictures, by GitHub name.
+    faces: Vec<(str, ui.ImageId)>
+    /// Space for the Mac's window buttons.
+    top: f32
+    mac: bool
+    /// Agents found on this computer, for the first run.
+    agents: Vec<u64>
+    likely: Option<(str, u64)>
+    /// What this system calls showing a file in its file browser.
+    reveal: str
+    page: Page
+    /// Whether the search box's cursor is in the shown half of its blink.
+    caret: bool = true
+    home: str
+}
+
+/// The Mac's close, minimise and zoom buttons reach 30 points down. Other systems draw their
+/// own title bar above the content.
+pub fn top_space(os: std.os.Os) -> f32 { if os == .MacOs { 40.0 } else { 12.0 } }
+
+pub fn reveal_label(os: std.os.Os) -> str { match os { .MacOs => "Show in Finder", .Windows => "Show in Explorer", _ => "Show in folder" } }
+
+/// Command on a Mac, Control everywhere else.
+pub fn shortcut(mac: bool, key: str) -> str { if mac { "⌘$key" } else { "Ctrl $key" } }
+
+test "the Mac alone gets its symbols and button space" {
+    assert shortcut(true, "K") == "⌘K"
+    assert shortcut(false, "K") == "Ctrl K"
+    assert top_space(.MacOs) > 32.0 && top_space(.Windows) == top_space(.Linux)
+}
+
+pub fn txt(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+}
+
+/// `text` shortened with "…" to fit `room` points, for places whose width is known. Text that
+/// doesn't fit would otherwise lose whole words without a sign.
+pub fn fitted(mut v: ui.View<Msg>, text: str, size: f32, face: u8, room: f32) -> str {
+    let font = ui.Font.sized(size, face)
+    if v.measure_text(text, font) <= room { return text.clone() }
+    // Halving the search, since a description can be a thousand letters long.
+    let low: u64 = 0
+    let high = text.len()
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if v.measure_text("${text[0..text.floor_char_boundary(mid)].trim()}…", font) <= room { low = mid } else { high = mid }
+    }
+    let end = text.floor_char_boundary(low)
+    // Better to end on a word or a sign than on a comma or a dash.
+    while end > 0 && (text.byte(end - 1) == ' ' || text.byte(end - 1) == ',' || text.byte(end - 1) == '-') { end -= 1 }
+    if text[0..end].ends_with(" —") { end -= 4 }
+    "${text[0..end]}…"
+}
+
+/// One line that's cut off instead of wrapping.
+pub fn line(mut v: ui.View<Msg>, key: str, text: str, h: f32, style: ui.StyleId) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col(key, ui.Box { h: .Fixed(h), style: clip }) { mut v => v.text("t", text, style) }
+}
+
+pub fn gap(mut v: ui.View<Msg>, key: str, h: f32) { v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(h) }) }
+pub fn hairline(mut v: ui.View<Msg>, key: str, s: Scene) { let st = v.style(ui.Style { bg: .Some(s.look.line) }); v.rect(key, ui.Box { h: .Fixed(1.0), style: st }) }
+
+pub fn icon(mut v: ui.View<Msg>, key: str, image: ui.ImageId, size: f32, opacity: f32) {
+    let st = v.style(ui.Style { opacity })
+    v.image_styled(key, ui.Size { w: size, h: size }, image, st)
+}
+
+@derive(Copy, Eq) pub enum Kind { Plain, Main, Quiet, Danger }
+
+pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, s: Scene, move msg: Msg) { button_in(mut v, key, label, kind, s.look, move msg) }
+
+/// A button in another theme's colours, for sitting on a dark picture.
+pub fn button_in(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, l: Look, move msg: Msg) {
+    let clear = c(0x000000, 0.0)
+    let (bg, hover, ink) = match kind {
+        .Main => (l.main, l.main_hover, l.main_ink)
+        .Plain => (l.btn, l.btn_hover, l.t1)
+        .Quiet => (clear, l.hover, l.t2)
+        .Danger => (l.btn, l.btn_hover, l.bad)
+    }
+    let edge: Option<ui.Color> = if kind == .Plain || kind == .Danger { .Some(l.tile_line) } else { .None }
+    let down = if kind == .Main { l.main_down } else { l.btn_down }
+    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(down), radius: 7.0, border_w: if edge.is_some() { 1.0 } else { 0.0 }, border: edge })
+    let t = txt(mut v, 13.0, ui.FACE_MEDIUM, ink)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: st }) { mut v =>
+        v.on_click(move msg)
+        v.text("t", label, t)
+    }
+}
+
+/// A button that can't be pressed just now. The same size, so nothing moves.
+pub fn still_button(mut v: ui.View<Msg>, key: str, label: str, l: Look) {
+    let st = v.style(ui.Style { radius: 7.0, border_w: 1.0, border: .Some(l.line) })
+    let t = txt(mut v, 13.0, ui.FACE_MEDIUM, l.t3.with_alpha(0.6))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: st }) { mut v => v.text("t", label, t) }
+}
+
+pub fn icon_button(mut v: ui.View<Msg>, key: str, image: ui.ImageId, framed: bool, s: Scene, move msg: Msg) { icon_button_in(mut v, key, image, framed, s.look, move msg) }
+
+pub fn icon_button_in(mut v: ui.View<Msg>, key: str, image: ui.ImageId, framed: bool, l: Look, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(if framed { l.btn } else { c(0x000000, 0.0) }), hover_bg: .Some(if framed { l.btn_hover } else { l.side_hover }), pressed_bg: .Some(l.btn_down), radius: 7.0, border_w: if framed { 1.0 } else { 0.0 }, border: if framed { .Some(l.tile_line) } else { .None } })
+    v.row(key, ui.Box { w: .Fixed(if framed { 32.0 } else { 28.0 }), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v, "i", image, 15.0, 0.85)
+    }
+}
+
+pub fn toggle(mut v: ui.View<Msg>, key: str, on: bool, s: Scene, move msg: Msg) {
+    let track = v.style(ui.Style { bg: .Some(if on { s.look.accent } else { s.look.off }), radius: 9.5, animate: true, pad: ui.Insets { left: if on { 15.0 } else { 2.0 }, top: 2.0, right: 2.0, bottom: 2.0 } })
+    let knob = v.style(ui.Style { bg: .Some(c(0xFFFFFF)), radius: 7.5, animate: true })
+    v.row(key, ui.Box { w: .Fixed(32.0), h: .Fixed(19.0), style: track }) { mut v =>
+        v.on_click(move msg)
+        v.rect("k", ui.Box { w: .Fixed(15.0), h: .Fixed(15.0), style: knob })
+    }
+}
+
+/// A publisher's picture, or a letter until there is one.
+pub fn face(mut v: ui.View<Msg>, key: str, source: str, name: str, size: f32, s: Scene) {
+    let owner = source.split("/")[0].clone()
+    for (who, image) in s.faces {
+        if who == owner {
+            let st = v.style(ui.Style { radius: size * 0.24, clip_children: true })
+            v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: st }) { mut v => v.image("i", ui.Size { w: size, h: size }, image) }
+            return
+        }
+    }
+    let tile = v.style(ui.Style { bg: .Some(s.look.tile), radius: size * 0.24, border_w: 0.5, border: .Some(s.look.tile_line) })
+    let t = txt(mut v, size * 0.44, ui.FACE_SEMIBOLD, s.look.t2)
+    v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: tile }) { mut v => v.text("t", std.text.ascii_upper_str(name[0..1].clone()), t) }
+}
+
+pub fn card(mut v: ui.View<Msg>, s: Scene) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(s.look.card), radius: 10.0, border_w: 1.0, border: .Some(s.look.line), clip_children: true })
+}
+
+/// A scene drawn much larger than any window, held to one side or the middle. Resizing only shows
+/// more or less of it, so it keeps up with the window's edge.
+pub fn backdrop(mut v: ui.View<Msg>, key: str, image: ui.ImageId, w: f32, h: f32, side: ui.Justify, align: ui.Align) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row(key, ui.Box { h: .Fill, justify: side, align, style: clip }) { mut v => v.image("i", ui.Size { w, h }, image) }
+}
+
+/// The sign that something is loading: the sun going round a planet, as in the sidebar.
+pub fn loader(mut v: ui.View<Msg>, key: str, size: f32, l: Look) {
+    v.canvas(key, ui.Size { w: size, h: size }, |mut c, _| { sunrise(mut c, l.light) })
+    v.decorative()
+}
+
+priv fn mix(a: u32, b: u32, t: f32) -> u32 { blend(a, b, t, 16u32) | blend(a, b, t, 8u32) | blend(a, b, t, 0u32) }
+
+priv fn blend(a: u32, b: u32, t: f32, shift: u32) -> u32 {
+    let x = ((a >> shift) & 255u32).to_f32()
+    let y = ((b >> shift) & 255u32).to_f32()
+    (x + (y - x) * t).to_u32() << shift
+}
+
+priv fn sunrise(mut cx: ui.canvas.Ctx, light: bool) {
+    let size = std.num.min(cx.bounds.w, cx.bounds.h)
+    let mid = ui.canvas.Pt.new(cx.bounds.w * 0.5, cx.bounds.h * 0.5)
+    let thick = std.num.max(size * 0.065, 1.5)
+    let r = size * 0.5 - thick * 1.6
+    let turn: f32 = 6.2831853
+    let (body, rim, cool, hot): (u32, u32, u32, u32) = if light { (0x3E86D6, 0xD3E4F8, 0x4F97EE, 0xFF9D3C) } else { (0x12142A, 0x3A4166, 0x8FB4FF, 0xFFD2B0) }
+    // A gap between the planet and its light keeps the two apart at small sizes.
+    let core = r - thick * 1.5
+    cx.arc(mid, core * 0.5, 0.0, turn, ui.canvas.StrokeStyle { width: core, ink: c(body) })
+    cx.arc(mid, r, 0.0, turn, ui.canvas.StrokeStyle { width: thick * 0.5, ink: c(rim) })
+    // The light is widest and warmest where the sun is, and thins to blue behind it.
+    let n: u64 = 40
+    for i in 0..n {
+        let t = (i + 1).to_f32() / n.to_f32()
+        let a0 = turn * 0.56 * i.to_f32() / n.to_f32()
+        // Solid colours, so the pieces don't show where they overlap.
+        let ink = if t < 0.6 { c(mix(rim, cool, t / 0.6)) } else { c(mix(cool, hot, (t - 0.6) / 0.4)) }
+        cx.arc(mid, r, a0, a0 + turn * 0.56 / n.to_f32() + 0.03, ui.canvas.StrokeStyle { width: thick * (0.5 + 0.8 * t), ink, drift: .Spin { rad_per_s: 2.6 } })
+    }
+    let head = turn * 0.56
+    cx.arc(mid, r, head - 0.22, head, ui.canvas.StrokeStyle { width: thick * 1.35, ink: c(if light { 0xFFC46B } else { 0xFFF3E4 }), caps: ui.CAP_ROUND, drift: .Spin { rad_per_s: 2.6 } })
+}
+
+/// Choices side by side, with the current one raised.
+pub fn choices(mut v: ui.View<Msg>, key: str, s: Scene, labels: Vec<str>, at: u64, move msgs: Vec<Msg>) {
+    let l = s.look
+    let tray = v.style(ui.Style { bg: .Some(if l.light { l.tile } else { l.bg }), radius: 7.0, pad: ui.Insets.all(2.0) })
+    let up = v.style(ui.Style { bg: .Some(l.btn), radius: 5.0, border_w: 1.0, border: .Some(l.tile_line) })
+    let flat = v.style(ui.Style { radius: 5.0, hover_bg: .Some(l.hover) })
+    let on = txt(mut v, 13.0, ui.FACE_MEDIUM, l.t1)
+    let off = txt(mut v, 13.0, ui.FACE_MEDIUM, l.t2)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 2.0, style: tray }) { mut v =>
+        for i in 0..labels.len() {
+            v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: if i == at { up } else { flat } }) { mut v =>
+                v.on_click(msgs[i].clone())
+                v.text("t", labels[i], if i == at { on } else { off })
+            }
+        }
+    }
+}

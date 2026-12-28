@@ -1,0 +1,66 @@
+namespace perigee.core
+
+const LOCK: str = r#"{"version":1,"skills":{"alpha":{"source":"a/b","computedHash":"1","extra":true},"zeta":{"source":"z/z"}}}"#
+
+priv fn entry(source: str) -> Entry { let e = Entry {}; e.set("source", source); e }
+
+test "adds an entry in order and leaves the rest alone" {
+    let got = edit_lock(LOCK, false, "middle", .Some(entry("m/m")))?
+    assert got.starts_with("{\n  \"version\": 1,")
+    assert got.ends_with("}\n")
+    assert (got.find("alpha")? < got.find("middle")?) && (got.find("middle")? < got.find("zeta")?)
+    assert got.contains("\"extra\": true")
+}
+
+test "replaces only the fields it's given" {
+    let got = edit_lock(LOCK, false, "alpha", .Some(entry("new/repo")))?
+    assert got.contains("new/repo") && got.contains("\"computedHash\": \"1\"") && got.contains("\"extra\": true")
+}
+
+test "removes one entry" {
+    let got = edit_lock(LOCK, false, "alpha", .None)?
+    assert !got.contains("alpha") && got.contains("zeta")
+}
+
+test "starts a new file, and refuses a damaged one" {
+    assert edit_lock("", true, "a", .Some(entry("a/b")))?.contains("\"version\": 3")
+    assert (try edit_lock("{ nope", false, "a", .None)).is_err()
+    assert (try edit_lock("[]", false, "a", .None)).is_err()
+}
+
+test "undo puts files, links and lock files back" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/a/docs")?
+        std.sys.write_text("/p/a/SKILL.md", "old")?
+        std.sys.write_text("/p/a/docs/x.md", "x")?
+        std.sys.write_text("/p/lock", "before")?
+        std.sys.Fs.make_dir_all("/new")?
+        std.sys.write_text("/new/SKILL.md", "new")?
+        let c = Change {}
+        c.set_aside("/p/a", "/trash")?
+        c.place_copy("/new", "/p/a")?
+        c.place_link("/p/a", "a", "/p/b")?
+        c.write("/p/lock", "after")?
+        c.write("/p/fresh", "hello")?
+        assert std.sys.Fs.read_text("/p/a/SKILL.md")? == "new"
+        assert std.sys.Fs.read_text("/p/b/SKILL.md")? == "new"
+        assert undo(move c)
+        assert std.sys.Fs.read_text("/p/a/SKILL.md")? == "old"
+        assert std.sys.Fs.read_text("/p/a/docs/x.md")? == "x"
+        assert std.sys.Fs.read_text("/p/lock")? == "before"
+        assert kind_at("/p/b").is_none()
+        assert kind_at("/p/fresh").is_none()
+    }
+}
+
+test "undo leaves a file alone once something else has written to it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/lock", "before")?
+        let c = Change {}
+        c.write("/p/lock", "ours")?
+        std.sys.write_text("/p/lock", "theirs")?
+        assert !undo(move c)
+        assert std.sys.Fs.read_text("/p/lock")? == "theirs"
+    }
+}

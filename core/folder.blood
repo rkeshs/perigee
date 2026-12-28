@@ -1,0 +1,33 @@
+/// Guessing where someone keeps their projects.
+namespace perigee.core
+
+/// Folders that are private or can't hold projects. On a Mac, just looking in some of these
+/// makes the system ask for permission.
+const PRIVATE: [str; 16] = [
+    "Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures",
+    "Public", "Videos", "Templates", "OneDrive", "AppData", "Saved Games", "Contacts", "go",
+]
+
+priv fn is_private(name: str) -> bool { for p in PRIVATE { if p == name { return true } }; false }
+
+/// The folder in `home` with the most projects, and how many it has.
+pub fn likely_folder(home: str) -> Option<(str, u64)> needs { std.sys.Fs } {
+    let best: Option<(str, u64)> = .None
+    let most: u64 = 0
+    for e in std.sys.Fs.list(home) ?? [] {
+        if e.kind != .Dir || e.hidden || skipped(e.name) || is_private(e.name) { continue }
+        let path = std.path.join(home, e.name)
+        if std.sys.Fs.exists(std.path.join(path, ".git")) ?? false { continue }
+        let n = find_projects(path, 4).len()
+        if n > most { most = n; best = .Some((path, n)) }
+    }
+    best
+}
+
+test "suggests the folder with the most projects, never a private one" {
+    provide { std.sys.MemFs } {
+        for p in ["/home/Projects", "/home/work/.claude/skills/own", "/home/work/a/.git", "/home/work/b/.git", "/home/code/c/.git", "/home/Documents/x/.git", "/home/Documents/y/.git", "/home/Documents/z/.git", "/home/.cache/q/.git"] { std.sys.Fs.make_dir_all(p)? }
+        assert likely_folder("/home") == .Some(("/home/work", 3))
+        assert likely_folder("/nowhere").is_none()
+    }
+}

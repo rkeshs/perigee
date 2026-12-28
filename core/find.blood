@@ -1,0 +1,120 @@
+/// Finding skills on skills.sh and in GitHub repositories.
+namespace perigee.core
+
+@derive(Eq, Show, std.Json)
+pub struct Hit { name: str, source: str, installs: u64 = 0, path: str = "" }
+
+/// Fetches a page with `curl`, which comes with macOS, Windows and most of Linux.
+priv fn curl(args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    for a in ["-sSfL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "20", "--max-filesize", "8000000", "-A", "Perigee"] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 70_000_000_000)
+    try { .Some(std.sys.Process.run(cmd)?.stdout) } catch { _ => .None }
+}
+
+/// Reads skills.sh's answer. Entries Perigee couldn't install, such as ones hosted outside
+/// GitHub, are left out.
+pub fn parse_hits(text: str) -> Option<Vec<Hit>> {
+    let doc = std.json.decode<std.json.Value>(text) ?? .Null
+    let .Some(.List { items }) = doc.get_view("skills") else { return .None }
+    let out: Vec<Hit> = []
+    for i in 0..items.len() {
+        let v = items.get(i)
+        let id = text_at(v, "skillId")
+        let source = text_at(v, "source")
+        if !plain(id) || github_repo(source).is_none() { continue }
+        let installs: u64 = match v.get_view("installs") { .Some(.Number { value }) => std.num.parse_u64(std.json.encode<std.json.Number>(value)) ?? 0, _ => 0 }
+        out.push(Hit { name: id, source, installs })
+    }
+    .Some(out)
+}
+
+pub fn search(words: str) -> Option<Vec<Hit>> needs { std.sys.Process } {
+    let .Some(text) = curl(["-G", "--data-urlencode", "q=$words", "--data-urlencode", "limit=40", "--", "https://skills.sh/api/search"]) else { return .None }
+    parse_hits(text)
+}
+
+/// The most installed skills. skills.sh often takes over ten seconds to answer this one.
+pub fn popular() -> Option<Vec<Hit>> needs { std.sys.Process } {
+    let .Some(text) = curl(["--max-time", "60", "--", "https://skills.sh/api/skills/all-time/0"]) else { return .None }
+    parse_hits(text)
+}
+
+/// The repository in a pasted GitHub link, or in `owner/repo`.
+pub fn repo_in(text: str) -> Option<str> {
+    let rest = text.trim().clone()
+    let linked = false
+    for lead in ["https://", "http://", "www.", "github.com/"] {
+        if rest.starts_with(lead) { rest = rest[lead.len()..rest.len()].clone(); if lead == "github.com/" { linked = true } }
+    }
+    let parts = rest.split("/")
+    if parts.len() < 2 || (!linked && parts.len() != 2) { return .None }
+    let repo = parts[1].clone()
+    if repo.ends_with(".git") { repo = repo[0..repo.len() - 4].clone() }
+    let source = "${parts[0]}/$repo"
+    if github_repo(source).is_none() { return .None }
+    .Some(source)
+}
+
+/// Every skill in a repository.
+pub fn skills_in(source: str, cache: str) -> Option<Vec<Hit>> needs { std.sys.Fs, std.sys.Process } {
+    let .Some((owner, repo)) = github_repo(source) else { return .None }
+    let _ = try std.sys.Fs.make_dir_all(cache)
+    let .Some(dir) = open_repo(owner, repo, cache) else { return .None }
+    let .Some(listing) = fetch_listing(dir, "") else { return .None }
+    let .Some(text) = git(["-C", dir.clone(), "ls-tree", "-r", "-z", listing.clone()]) else { return .None }
+    let files = parse_tree(text, "")
+    let out: Vec<Hit> = []
+    for (path, name) in named_skills(dir, listing, files) {
+        let twice = false
+        for h in out { if h.name == name { twice = true } }
+        if !twice { out.push(Hit { name: name.clone(), source: source.clone(), path: path.clone() }) }
+    }
+    // With no names to go by, the folders' will do.
+    .Some(if out.is_empty() { hits_in(files, source, repo) } else { out })
+}
+
+pub fn hits_in(files: Vec<FileMark>, source: str, repo: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for f in files {
+        let .Some(folder) = skill_folder(f.path) else { continue }
+        let name = if folder.is_empty() { repo.clone() } else { std.path.file_name(folder) ?? "" }
+        if !plain(name) { continue }
+        let twice = false
+        for h in out { if h.name == name { twice = true } }
+        if !twice { out.push(Hit { name, source: source.clone(), path: f.path.clone() }) }
+    }
+    out
+}
+
+/// What a skill that isn't installed says about itself.
+pub fn about(h: Hit, cache: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Some((owner, repo)) = github_repo(h.source) else { return "" }
+    let _ = try std.sys.Fs.make_dir_all(cache)
+    let .Some(dir) = open_repo(owner, repo, cache) else { return "" }
+    // Any listing will do for a description, and asking for a fresh one takes seconds.
+    let .Some(listing) = known_listing(dir) ?? fetch_listing(dir, "") else { return "" }
+    let path = h.path.clone()
+    if path.is_empty() {
+        let text = git(["-C", dir.clone(), "ls-tree", "-r", "-z", listing.clone()]) ?? ""
+        let files = parse_tree(text, "")
+        let folder = best_folder(files, h.name)
+        if folder.is_none() { folder = folder_named(dir, listing, files, h.name) }
+        path = match folder { .Some(f) => if f.is_empty() { "SKILL.md" } else { "$f/SKILL.md" }, .None => "SKILL.md" }
+    }
+    description_of(git(["-C", dir, "show", "$listing:$path"]) ?? "")
+}
+
+/// The file holding a publisher's GitHub picture, downloading it the first time.
+pub fn avatar(owner: str, cache: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if !plain(owner) { return .None }
+    let dir = std.path.join(cache, "avatars")
+    let file = std.path.join(dir, owner)
+    if std.sys.Fs.exists(file) ?? false { return .Some(file) }
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let part = "$file.part"
+    if curl(["--max-time", "12", "-o", part.clone(), "--", "https://github.com/$owner.png?size=96"]).is_none() { let _ = try std.sys.Fs.remove(part); return .None }
+    if (try std.sys.Fs.rename(part, file)).is_err() { return .None }
+    .Some(file)
+}

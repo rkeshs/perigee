@@ -1,0 +1,67 @@
+/// Writing the lock files the `skills` tool reads, without disturbing anything else in them.
+namespace perigee.core
+
+/// One skill's entry, in the order the tool writes it.
+@derive(Eq, Show)
+pub struct Entry { fields: Vec<(str, str)> = [] }
+
+pub fn Entry.set(mut e: Entry, key: str, value: str) {
+    for i in 0..e.fields.len() { if e.fields[i].0 == key { e.fields[i].1 = value.clone(); return } }
+    e.fields.push((key.clone(), value.clone()))
+}
+
+priv fn quoted(s: str) -> str { std.json.encode<str>(s) }
+
+priv fn Entry.json(e: Entry) -> str {
+    let parts: Vec<str> = []
+    for (k, v) in e.fields { parts.push("${quoted(k)}:${quoted(v)}") }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// `text` with `name`'s entry replaced, added or, for `.None`, removed. Everything else keeps its
+/// value and order. Fails on a file that isn't a lock file, so it's never overwritten.
+pub fn edit_lock(text: str, global: bool, name: str, entry: Option<Entry>) -> str fails { std.Malformed } {
+    let source: str = if text.trim().is_empty() { if global { r#"{"version":3,"skills":{}}"# } else { r#"{"version":2,"skills":{}}"# } } else { text.clone() }
+    let doc = try { std.json.decode<std.json.Value>(source)? } catch { _ => fail std.Malformed { at: 0 } }
+    let .Object { keys, values } = doc else { fail std.Malformed { at: 0 } }
+    let top: Vec<str> = []
+    let wrote = false
+    for i in 0..keys.len() {
+        if keys.get(i) != "skills" { top.push("${quoted(keys.get(i))}:${std.json.encode<std.json.Value>(values.get(i))}"); continue }
+        let .Object { keys: names, values: entries } = values.get(i) else { fail std.Malformed { at: 0 } }
+        let out: Vec<str> = []
+        let placed = false
+        for j in 0..names.len() {
+            let n = names.get(j)
+            if n == name {
+                if entry is .Some(e) { if !placed { out.push("${quoted(n)}:${merged(entries.get(j), e)}"); placed = true } }
+                continue
+            }
+            // The tool keeps a project's file in alphabetical order, so changes merge cleanly.
+            if !global && !placed && n > name { if entry is .Some(e) { out.push("${quoted(name)}:${e.json()}"); placed = true } }
+            out.push("${quoted(n)}:${std.json.encode<std.json.Value>(entries.get(j))}")
+        }
+        if !placed { if entry is .Some(e) { out.push("${quoted(name)}:${e.json()}") } }
+        top.push("\"skills\":{${std.text.join(out, ",")}}")
+        wrote = true
+    }
+    if !wrote { if entry is .Some(e) { top.push("\"skills\":{${quoted(name)}:${e.json()}}") } }
+    let pretty = try { std.json.format_pretty("{${std.text.join(top, ",")}}")? } catch { _ => fail std.Malformed { at: 0 } }
+    "${pretty.trim()}\n"
+}
+
+/// The old entry with the new values on top, keeping fields Perigee doesn't know about.
+priv fn merged(old: std.json.Value, new: Entry) -> str {
+    let .Object { keys, values } = old else { return new.json() }
+    let parts: Vec<str> = []
+    let used: Vec<str> = []
+    for i in 0..keys.len() {
+        let k = keys.get(i)
+        let now: Option<str> = .None
+        for (nk, nv) in new.fields { if nk == k { now = .Some(nv.clone()) } }
+        parts.push(match now { .Some(v) => "${quoted(k)}:${quoted(v)}", .None => "${quoted(k)}:${std.json.encode<std.json.Value>(values.get(i))}" })
+        used.push(k.clone())
+    }
+    for (k, v) in new.fields { if !used.contains(k) { parts.push("${quoted(k)}:${quoted(v)}") } }
+    "{${std.text.join(parts, ",")}}"
+}

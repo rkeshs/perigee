@@ -1,0 +1,7 @@
+/// Finds projects and skills, and checks them for updates. No window code lives here.
+Package {
+    name: "perigee.core"
+    version: "0.1.0"
+    caps: [.Fs, .Process, .Env]
+    test_caps: [.Fs, .Process, .Env]
+}

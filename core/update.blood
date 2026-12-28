@@ -1,0 +1,262 @@
+/// Checking skills against the repositories they came from.
+namespace perigee.core
+
+@derive(Eq, Show, Copy)
+pub enum Freshness { Current, Outdated, Unknown }
+
+@derive(Eq, Show)
+pub struct Finding { place: u64, skill: u64, state: Freshness }
+
+priv fn plain(s: str) -> bool {
+    if s.is_empty() || s.starts_with(".") || s.starts_with("-") || s.len() > 100 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Splits `owner/repo`. Lock files arrive with other people's projects, so anything that isn't
+/// plainly a GitHub repository is refused.
+pub fn github_repo(source: str) -> Option<(str, str)> {
+    let parts = source.split("/")
+    if parts.len() != 2 || !plain(parts[0]) || !plain(parts[1]) { return .None }
+    .Some((parts[0].clone(), parts[1].clone()))
+}
+
+/// The folder a skill lives in, or `.None` for a path that climbs out of the repository.
+pub fn skill_folder(skill_path: str) -> Option<str> {
+    if !(skill_path == "SKILL.md" || skill_path.ends_with("/SKILL.md")) { return .None }
+    for p in skill_path.split("/") { if p.is_empty() || p == ".." || p == "." { return .None } }
+    if skill_path == "SKILL.md" { return .Some("") }
+    .Some(skill_path[0..skill_path.len() - 9].clone())
+}
+
+/// Runs Git without ever stopping to ask for a password.
+priv fn git(args: Vec<str>) -> Option<str> needs { std.sys.Process } { git_in("", args, MINUTE) }
+
+const MINUTE: u64 = 60_000_000_000
+
+/// Runs Git for at most `longest`. A download that stops arriving is given up on long before that.
+priv fn git_in(cwd: str, args: Vec<str>, longest: u64) -> Option<str> needs { std.sys.Process } {
+    // An app opened from the Mac's Dock only looks in the system's folders, which misses the Git
+    // most people install for themselves.
+    let mac = std.os.target() == .MacOs
+    let cmd = std.sys.command(if mac { "/usr/bin/env" } else { "git" })
+    if mac { std.sys.arg(mut cmd, "PATH=$MAC_PATH"); std.sys.arg(mut cmd, "git") }
+    if !cwd.is_empty() { std.sys.in_dir(mut cmd, cwd) }
+    // Files are written exactly as stored, and links inside a skill become plain text.
+    for a in ["-c", "credential.interactive=never", "-c", "core.askPass=", "-c", "core.autocrlf=false", "-c", "core.symlinks=false", "-c", "http.lowSpeedLimit=500", "-c", "http.lowSpeedTime=30"] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, longest)
+    try { .Some(std.sys.Process.run(cmd)?.stdout) } catch { _ => .None }
+}
+
+/// Whether Git can be used. Every Mac has a `/usr/bin/git`, but until Apple's tools are installed
+/// it only opens a window offering them, so that one is asked about rather than run.
+pub fn has_git() -> bool needs { std.sys.Process } {
+    if std.os.target() == .MacOs {
+        let at = said("/bin/sh", ["-c", "PATH=$MAC_PATH command -v git"]) ?? ""
+        if at.trim() == "/usr/bin/git" && said("/usr/bin/xcode-select", ["-p"]).is_none() { return false }
+    }
+    git(["--version"]).is_some()
+}
+
+const MAC_PATH: str = "/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+priv fn said(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 5_000_000_000)
+    try { .Some(std.sys.Process.run(cmd)?.stdout) } catch { _ => .None }
+}
+
+/// Whether `pin` is safe to hand to Git: a commit, or a tag or branch such as `release/v2`.
+pub fn usable_pin(pin: str) -> bool {
+    for p in pin.split("/") { if !plain(p) || p.contains("..") { return false } }
+    true
+}
+
+priv fn is_commit(pin: str) -> bool {
+    if pin.len() != 40 { return false }
+    for i in 0..40u64 {
+        let c = pin.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+/// Makes sure `cache` holds the repository, without its files.
+priv fn open_repo(owner: str, repo: str, cache: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let dir = std.path.join(cache, "${owner}_$repo")
+    if std.sys.Fs.exists(std.path.join(dir, "HEAD")) ?? false { return .Some(dir) }
+    let url = "https://github.com/$owner/$repo.git"
+    if git(["clone", "-q", "--bare", "--depth", "1", "--filter=blob:none", "--", url, dir.clone()]).is_none() { return .None }
+    .Some(dir)
+}
+
+/// Fetches the newest listing for `pin`, or for the default branch when it's empty, and returns
+/// the name Git now knows it by. A commit never changes, so one already here isn't fetched again.
+/// The listing from an earlier visit.
+priv fn known_listing(dir: str) -> Option<Option<str>> needs { std.sys.Process } {
+    let name = "refs/perigee/newest"
+    if git(["-C", dir.clone(), "rev-parse", "-q", "--verify", name.clone()]).is_some() { .Some(.Some(name)) } else { .None }
+}
+
+priv fn fetch_listing(dir: str, pin: str) -> Option<str> needs { std.sys.Process } {
+    let name = if pin.is_empty() { "refs/perigee/newest" } else { "refs/perigee/pin/$pin" }
+    if is_commit(pin) && git(["-C", dir.clone(), "rev-parse", "-q", "--verify", name.clone()]).is_some() { return .Some(name) }
+    let from = if pin.is_empty() { "HEAD" } else { pin.clone() }
+    if git(["-C", dir.clone(), "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", "+$from:$name"]).is_some() { return .Some(name) }
+    // Offline, or another copy of Perigee got there first: the last listing is better than none.
+    if git(["-C", dir.clone(), "rev-parse", "-q", "--verify", name.clone()]).is_some() { .Some(name) } else { .None }
+}
+
+pub fn same_files(a: Vec<FileMark>, b: Vec<FileMark>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// Where a skill went when its old folder is gone: the only folder with its name. Two of them, or
+/// none, is no answer.
+pub fn moved_to(files: Vec<FileMark>, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for f in files {
+        if f.path == "$name/SKILL.md" || f.path.ends_with("/$name/SKILL.md") {
+            if found.is_some() { return .None }
+            found = .Some(f.path[0..f.path.len() - 9].clone())
+        }
+    }
+    found
+}
+
+/// Downloads files' contents ahead of their being used, many to a request. Left to itself, Git asks
+/// for them one at a time, which takes ten minutes for a skill with thousands. Whatever this
+/// misses, Git still gets that way, so a failure here only costs time.
+pub fn bring(dir: str, shas: Vec<str>) needs { std.sys.Process } {
+    let at: u64 = 0
+    while at < shas.len() {
+        // Windows allows about 32,000 characters to a command, and each of these takes 41.
+        let args: Vec<str> = ["-c", "fetch.negotiationAlgorithm=noop", "-C", dir.clone(), "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "origin"]
+        let end = std.num.min(at + 700, shas.len())
+        for i in at..end { args.push(shas[i].clone()) }
+        let _ = git_in("", args, 10 * MINUTE)
+        at = end
+    }
+}
+
+/// Each skill in a repository by the name it gives itself, which needn't be its folder's. A skill
+/// kept inside another one's folder is part of that one, so it isn't listed.
+pub fn named_skills(dir: str, listing: str, files: Vec<FileMark>) -> Vec<(str, str)> needs { std.sys.Process } {
+    let wanted: Vec<str> = []
+    for f in files { if (f.path == "SKILL.md" || f.path.ends_with("/SKILL.md")) && wanted.len() < 2000 { wanted.push(f.sha.clone()) } }
+    if wanted.is_empty() { return [] }
+    bring(dir, wanted)
+    outermost(names_from(git(["-C", dir.clone(), "grep", "-E", "^name:", listing.clone(), "--", "SKILL.md", "*/SKILL.md"]) ?? "", listing))
+}
+
+/// Reads `git grep`'s answer. Only the first name in a file counts, as the rest are in its text.
+pub fn names_from(text: str, listing: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for l in text.lines() {
+        if !l.starts_with("$listing:") { continue }
+        let rest = l[listing.len() + 1..l.len()].clone()
+        let at = rest.find(":name:") ?? 0
+        if at == 0 { continue }
+        let path = rest[0..at].clone()
+        let name = rest[at + 6..rest.len()].trim().clone()
+        if name.len() > 1 && (name.starts_with("\"") || name.starts_with("'")) { name = name[1..name.len() - 1].clone() }
+        let seen = false
+        for (p, _) in out { if p == path { seen = true } }
+        if !seen && plain(name) { out.push((path, name)) }
+    }
+    out
+}
+
+pub fn outermost(found: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (path, name) in found {
+        let within = false
+        for (other, _) in found {
+            // A skill at the very top holds the whole repository, which says nothing about the rest.
+            if other != path && other != "SKILL.md" && path.starts_with(other[0..other.len() - 8]) { within = true }
+        }
+        if !within { out.push((path.clone(), name.clone())) }
+    }
+    out
+}
+
+/// The folder of the skill that calls itself `name`.
+pub fn folder_named(dir: str, listing: str, files: Vec<FileMark>, name: str) -> Option<str> needs { std.sys.Process } {
+    for (path, n) in named_skills(dir, listing, files) { if n == name { return skill_folder(path) } }
+    .None
+}
+
+/// Where a skill is when nothing says. Some repositories carry extra copies for other tools, so
+/// this takes the one nearest the top.
+pub fn best_folder(files: Vec<FileMark>, name: str) -> Option<str> {
+    let best: Option<str> = .None
+    let depth: u64 = 0
+    for f in files {
+        if !(f.path == "$name/SKILL.md" || f.path.ends_with("/$name/SKILL.md")) { continue }
+        let d = f.path.split("/").len()
+        if best.is_none() || d < depth { best = .Some(f.path[0..f.path.len() - 9].clone()); depth = d }
+    }
+    best
+}
+
+priv fn check_one(p: Place, s: Skill, repo_dir: str, listing: str) -> Freshness needs { std.sys.Fs, std.sys.Process } {
+    let .Some(folder) = skill_folder(s.origin.path) else { return .Unknown }
+    let spec = if folder.is_empty() { "./" } else { "$folder/" }
+    let .Some(text) = git(["-C", repo_dir.clone(), "ls-tree", "-r", "-z", listing.clone(), "--", spec]) else { return .Unknown }
+    let theirs = parse_tree(text, folder)
+    if theirs.is_empty() {
+        let .Some(whole) = git(["-C", repo_dir.clone(), "ls-tree", "-r", "-z", listing.clone()]) else { return .Unknown }
+        let .Some(moved) = moved_to(parse_tree(whole, ""), s.name) else { return .Unknown }
+        theirs = parse_tree(whole, moved)
+    }
+    let base = std.path.join(p.path, if s.shared { SHARED_DIR } else { CLAUDE_DIR })
+    let .Some(ours) = local_files(std.path.join(base, s.name)) else { return .Unknown }
+    if same_files(ours, theirs) { .Current } else { .Outdated }
+}
+
+/// Checks every skill on disk that names a GitHub repository, several repositories at a time.
+pub fn check_updates(places: Vec<Place>, cache: str) -> Vec<Finding> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let repos: Vec<(str, str)> = []
+    for p in places {
+        for s in p.skills {
+            if !s.on_disk() || s.origin.path.is_empty() { continue }
+            if github_repo(s.origin.source) is .Some(r) { if !repos.contains(r) { repos.push(r.clone()) } }
+        }
+    }
+    let _ = try { std.sys.Fs.make_dir_all(cache)? } catch { _ => return [] }
+    let groups = std.tasks.for_n_bounded(repos.len(), 8) { i =>
+        let (owner, repo) = repos[i].clone()
+        let dir = open_repo(owner, repo, cache)
+        // One listing for each version asked for, so a repository is fetched once.
+        let listings: Vec<(str, Option<str>)> = []
+        let out: Vec<Finding> = []
+        for pi in 0..places.len() {
+            for si in 0..places[pi].skills.len() {
+                let s = places[pi].skills[si].clone()
+                if !s.on_disk() || s.origin.path.is_empty() || s.origin.source != "$owner/$repo" { continue }
+                let pin = s.origin.pinned.clone()
+                let .Some(d) = dir else { out.push(Finding { place: pi, skill: si, state: .Unknown }); continue }
+                let at = listings.len()
+                for k in 0..listings.len() { if listings[k].0 == pin { at = k } }
+                if at == listings.len() {
+                    let got: Option<str> = if pin.is_empty() || usable_pin(pin) { fetch_listing(d, pin) } else { .None }
+                    listings.push((pin.clone(), move got))
+                }
+                let state: Freshness = match listings[at].1 { .Some(l) => check_one(places[pi], s, d, l), .None => .Unknown }
+                out.push(Finding { place: pi, skill: si, state })
+            }
+        }
+        out
+    }
+    let all: Vec<Finding> = []
+    for g in move groups { for f in move g { all.push(move f) } }
+    all
+}

@@ -1,0 +1,749 @@
+/// What the window shows and what each press does. No drawing, files or network here.
+namespace perigee.app
+
+@derive(Copy, Eq) pub enum Tab { All, Global, Updates, Discover, Settings, One(u64) }
+
+@derive(Eq)
+pub enum Msg {
+    Open(Tab)
+    Pick(u64)
+    PickHit(u64)
+    /// The sidebar's search, through installed skills.
+    Typed(str)
+    /// Discover's search, through skills.sh.
+    Asked(str)
+    /// Asks skills.sh again for what Discover is showing.
+    Refresh
+    Find
+    Step(i64)
+    Rescan
+    AddProjects
+    /// Installs the shown skill in a place, or takes it out.
+    Switch(u64)
+    Install(u64)
+    /// Updates the shown skill: in the open project, or everywhere it's behind.
+    UpdateShown
+    /// Updates the shown skill in one place.
+    UpdateAt(u64)
+    UpdateRow(u64)
+    UpdateAll
+    RestoreShown
+    RestoreIn(u64)
+    FixClaude
+    AskRemove
+    KeepGlobal
+    Confirm
+    Cancel
+    Undo
+    Hush
+    /// Hides a notice, unless a newer one has replaced it.
+    Fade(u64)
+    /// Ends a run through several skills after the one it's on.
+    Stop
+    MorePlaces
+    /// Light or dark, whatever the system does.
+    Theme(bool)
+    MatchSystem
+    /// Looks on skills.sh for what was typed.
+    FindOnline
+    Auto
+    Skip
+    /// Offers the suggested folder's projects.
+    Begin
+    /// Offers a folder's projects again.
+    ChooseProjects(u64)
+    RemoveFolder(u64)
+    /// Ticks or unticks a project on offer.
+    Toggle(u64)
+    TickAll
+    AddOffer
+    /// Shows the open file, or the skill's folder, in the system's own file browser.
+    ShowFiles
+    GetGit
+    /// Opens one of the shown skill's files, by its place in the list.
+    Read(u64)
+    CloseFile
+    /// Markdown as it's written, rather than laid out.
+    Raw(bool)
+    AllFiles
+    /// Wakes the loop so finished background work shows up.
+    Tick
+}
+
+/// A skill by name, with everywhere it lives. The numbers index `Model.places`; `0` is Global.
+@derive(Eq)
+pub struct Row {
+    name: str
+    about: str = ""
+    source: str = ""
+    path: str = ""
+    at: Vec<u64> = []
+    missing: Vec<u64> = []
+    old: Vec<u64> = []
+    hidden: Vec<u64> = []
+}
+
+/// Work for the loop to hand to the background, in the order it was asked for.
+@derive(Eq)
+pub enum Todo {
+    Look
+    Check
+    ChooseFolder
+    UseLikely
+    Offer(str)
+    Reveal(str)
+    Search(str)
+    Refresh
+    About(u64)
+    Install { source: str, name: str, path: str, pin: str, places: Vec<u64> }
+    Update { names: Vec<str>, sure: bool, at: Option<u64> }
+    Restore { place: u64, names: Vec<str> }
+    Remove { name: str, places: Vec<u64> }
+    Fix { name: str }
+    Undo
+    GetGit
+    Stop
+    Save
+}
+
+@derive(Eq)
+pub enum Ask {
+    Remove { name: str, keep: bool }
+    /// Another repository's skill has this name already, in these places.
+    Replace { hit: u64, places: Vec<u64>, from: str }
+    /// Some of these have been changed by hand.
+    Overwrite { names: Vec<str>, edited: Vec<str>, at: Option<u64> }
+}
+
+/// How far a run through one or more skills has got.
+@derive(Eq)
+pub struct Progress {
+    verb: Verb
+    names: Vec<str>
+    now: str = ""
+    done: Vec<str> = []
+    failed: Vec<str> = []
+    stopping: bool = false
+}
+
+/// What the button for one skill's action should show.
+@derive(Copy, Eq) pub enum Stage {
+    Ready
+    /// Something else is being done, and only one thing is done at a time.
+    Blocked
+    Waiting
+    Working
+    Done
+    Failed
+}
+
+@derive(Eq)
+pub struct Notice { text: str, bad: bool = false, undo: bool = false }
+
+/// A folder's projects, waiting for the user to say which ones they want.
+@derive(Eq)
+pub struct Offer { folder: str, found: Vec<str>, off: Vec<str> = [] }
+
+/// What's remembered between runs.
+@derive(Eq, std.Json)
+pub struct Settings {
+    folders: Vec<str> = []
+    /// The only folder, in files saved before there could be several.
+    folder: str = ""
+    /// Follow the system's light or dark mode, instead of `light`.
+    system: bool = true
+    light: bool = false
+    auto: bool = true
+    /// Projects the user doesn't want to see.
+    hidden: Vec<str> = []
+}
+
+pub struct Model {
+    set: Settings = Settings {}
+    places: Vec<perigee.core.Place> = []
+    rows: Vec<Row> = []
+    /// Out-of-date copies, as a place's path and a skill's name, so they outlive a rescan.
+    stale: Vec<(str, str)> = []
+    tab: Tab = .All
+    picked: str = ""
+    find: str = ""
+    /// What Discover is searching for. Empty shows the popular list.
+    query: str = ""
+    /// Whether a refresh someone asked for is under way. The old list stays up meanwhile.
+    refreshing: bool = false
+    hits: Vec<perigee.core.Hit> = []
+    hit_about: Vec<(str, str)> = []
+    /// `.None` while searching, then whether it worked.
+    found: Option<bool> = .None
+    hit: u64 = 0
+    checking: bool = false
+    /// What the system is set to, as of the last look.
+    os_dark: bool = true
+    /// Copies the last check couldn't reach.
+    unchecked: u64 = 0
+    /// Whether Git is on this computer, once that's been looked into.
+    git: Option<bool> = .None
+    /// The shown skill's files, and which skill and place they were read for.
+    files: Vec<str> = []
+    files_for: str = ""
+    all_files: bool = false
+    /// The file being read, or empty.
+    reading: str = ""
+    raw: bool = false
+    /// Goes up with every fresh look at the disk, so an open file is read again.
+    looks: u64 = 0
+    offer: Option<Offer> = .None
+    busy: str = ""
+    /// The one place being changed, when it was changed from its own row.
+    busy_at: Option<u64> = .None
+    /// Where a skill being installed comes from, since others can share its name.
+    busy_from: str = ""
+    progress: Option<Progress> = .None
+    /// The project whose missing skills are being restored.
+    restoring: Option<u64> = .None
+    ask: Option<Ask> = .None
+    notice: Option<Notice> = .None
+    notices: u64 = 0
+    more: bool = false
+    first_run: bool = false
+    todo: Vec<Todo> = []
+}
+
+/// Brings settings saved by an older version up to date.
+pub fn Settings.modern(s: Settings) -> Settings {
+    let out = s.clone()
+    if !s.folder.is_empty() { out.add_folder(s.folder); out.folder = "" }
+    out
+}
+
+pub fn inside(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") || path.starts_with("$folder\\") }
+
+/// Adds a folder. One that's already covered changes nothing, and one that covers others
+/// replaces them.
+pub fn Settings.add_folder(mut s: Settings, folder: str) {
+    for f in s.folders { if inside(folder, f) { return } }
+    let left: Vec<str> = []
+    for f in s.folders { if !inside(f, folder) { left.push(f.clone()) } }
+    left.push(folder.clone())
+    s.folders = move left
+}
+
+priv fn row_for(mut rows: Vec<Row>, name: str) -> u64 {
+    for i in 0..rows.len() { if rows[i].name == name { return i } }
+    rows.push(Row { name: name.clone() })
+    rows.len() - 1
+}
+
+/// Reads every place. With no folder chosen that's only the global skills.
+pub fn look(set: Settings, home: str) -> Vec<perigee.core.Place> needs { std.sys.Fs } {
+    let places: Vec<perigee.core.Place> = [perigee.core.read_global(home)]
+    let seen: Vec<str> = []
+    for f in set.folders {
+        for p in perigee.core.find_projects(f) {
+            // One folder can sit inside another.
+            if set.hidden.contains(p) || seen.contains(p) { continue }
+            seen.push(p.clone())
+            places.push(perigee.core.read_project(p))
+        }
+    }
+    places
+}
+
+/// Takes in a fresh look at the disk, and returns the projects that have gone since the last one.
+pub fn Model.take(mut m: Model, move places: Vec<perigee.core.Place>) -> Vec<str> needs { std.sys.Fs } {
+    let gone: Vec<str> = []
+    for old in m.places {
+        let still = false
+        for p in places { if p.path == old.path { still = true } }
+        if !still && !(std.sys.Fs.exists(old.path) ?? true) { gone.push(old.name.clone()) }
+    }
+    // Keep showing the same project even if its number has changed.
+    if m.tab is .One(at) {
+        let path = if at < m.places.len() { m.places[at].path.clone() } else { "" }
+        m.tab = .All
+        for i in 0..places.len() { if places[i].path == path { m.tab = .One(i) } }
+    }
+    let known: Vec<(str, str)> = []
+    for r in m.rows { if !r.about.is_empty() { known.push((r.name.clone(), r.about.clone())) } }
+    let rows: Vec<Row> = []
+    for pi in 0..places.len() {
+        for s in places[pi].skills {
+            let i = row_for(mut rows, s.name)
+            if rows[i].source.is_empty() { rows[i].source = s.origin.source.clone(); rows[i].path = s.origin.path.clone() }
+            if s.on_disk() {
+                rows[i].at.push(pi)
+                if rows[i].about.is_empty() {
+                    for (n, a) in known { if n == s.name { rows[i].about = a.clone() } }
+                    if rows[i].about.is_empty() { rows[i].about = perigee.core.describe(places[pi], s) }
+                }
+                for (path, n) in m.stale { if n == s.name && path == places[pi].path { rows[i].old.push(pi) } }
+            }
+            if s.missing() { rows[i].missing.push(pi) }
+            if s.hidden_from_claude() { rows[i].hidden.push(pi) }
+        }
+    }
+    // Global first, then the most used.
+    rows.sort_by({ (a: Row, b: Row) -> Ordering =>
+        let ga = a.at.contains(0)
+        let gb = b.at.contains(0)
+        if ga != gb { if ga { Ordering.Less } else { Ordering.Greater } }
+        else if a.at.len() != b.at.len() { b.at.len().cmp(a.at.len()) }
+        else { a.name.cmp(b.name) }
+    })
+    m.rows = move rows
+    m.places = move places
+    m.files_for = ""
+    m.looks += 1
+    // The details are about a skill in the list, so one that's left it gives way to the next.
+    let there = if m.row(m.picked) is .Some(i) { m.tab == .Discover || m.tab == .Settings || m.shows(m.rows[i]) } else { false }
+    if !there { m.pick_first() }
+    gone
+}
+
+/// Records which copies are out of date. `places` is what was checked, which may be older than
+/// what's on screen.
+pub fn Model.checked(mut m: Model, places: Vec<perigee.core.Place>, found: Vec<perigee.core.Finding>) {
+    let stale: Vec<(str, str)> = []
+    m.unchecked = 0
+    for f in found { if f.state == .Unknown { m.unchecked += 1 } }
+    for f in found { if f.state == .Outdated { stale.push((places[f.place].path.clone(), places[f.place].skills[f.skill].name.clone())) } }
+    m.stale = move stale
+    m.mark_old()
+    m.checking = false
+}
+
+pub fn Model.mark_old(mut m: Model) {
+    for i in 0..m.rows.len() {
+        let old: Vec<u64> = []
+        for p in m.rows[i].at { for (path, n) in m.stale { if n == m.rows[i].name && path == m.places[p].path { old.push(p) } } }
+        m.rows[i].old = move old
+    }
+}
+
+/// Forgets that these copies were out of date, once they've been updated.
+pub fn Model.freshen(mut m: Model, copies: Vec<(str, str)>) {
+    let left: Vec<(str, str)> = []
+    for (path, n) in m.stale { if !copies.contains((path.clone(), n.clone())) { left.push((path.clone(), n.clone())) } }
+    m.stale = move left
+    m.mark_old()
+}
+
+pub fn Model.row(m: Model, name: str) -> Option<u64> {
+    for i in 0..m.rows.len() { if m.rows[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub fn Model.shown(m: Model) -> Option<u64> { m.row(m.picked) }
+
+pub fn Model.is_light(m: Model) -> bool { if m.set.system { !m.os_dark } else { m.set.light } }
+
+/// Whether the page's search box is filtering its list. Discover's searches skills.sh instead.
+pub fn Model.filtering(m: Model) -> bool { !m.find.trim().is_empty() && m.tab != .Discover && m.tab != .Settings }
+
+pub fn Model.shows(m: Model, r: Row) -> bool {
+    if m.filtering() {
+        let q = std.text.lower(m.find.trim().clone())
+        if !(std.text.lower(r.name).contains(q) || std.text.lower(r.source).contains(q) || std.text.lower(r.about).contains(q)) { return false }
+    }
+    m.belongs(r)
+}
+
+/// Whether a skill is on the open page, search or not.
+pub fn Model.belongs(m: Model, r: Row) -> bool {
+    match m.tab {
+        .All => true
+        .Global => r.at.contains(0)
+        .Updates => !r.old.is_empty()
+        .One(p) => r.at.contains(p) || r.missing.contains(p)
+        .Discover | .Settings => false
+    }
+}
+
+pub fn Model.pick_first(mut m: Model) {
+    m.picked = ""
+    m.reading = ""
+    m.all_files = false
+    for i in 0..m.rows.len() { if m.shows(m.rows[i]) { m.picked = m.rows[i].name.clone(); return } }
+}
+
+pub fn count(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+pub fn Model.lives(m: Model, r: Row) -> str {
+    if r.at.is_empty() { return "Not on disk" }
+    let global = r.at.contains(0)
+    let n = if global { r.at.len() - 1 } else { r.at.len() }
+    if global { return if n == 0 { "Global" } else { "Global, ${count(n, "project", "projects")}" } }
+    if n == 1 { m.places[r.at[0]].name.clone() } else { "$n projects" }
+}
+
+priv fn without(list: Vec<str>, gone: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in list { if x != gone { out.push(x.clone()) } }
+    out
+}
+
+/// The copy whose files the details describe: the open project's, or else the first there is.
+pub fn Model.shown_copy(m: Model) -> Option<(u64, u64)> {
+    let .Some(i) = m.shown() else { return .None }
+    if m.rows[i].at.is_empty() { return .None }
+    let place = m.rows[i].at[0]
+    if m.tab is .One(p) { if m.rows[i].at.contains(p) { place = p } }
+    for s in 0..m.places[place].skills.len() { if m.places[place].skills[s].name == m.rows[i].name { return .Some((place, s)) } }
+    .None
+}
+
+/// A path with the home folder shortened, as people write it.
+pub fn short_path(path: str, home: str) -> str {
+    if home.is_empty() || !(path == home || path.starts_with("$home/")) { return path.clone() }
+    "~${path[home.len()..path.len()]}"
+}
+
+/// "globally and in 2 projects", for the middle of a sentence.
+pub fn Model.whereabouts(m: Model, r: Row) -> str {
+    let global = r.at.contains(0)
+    let n = if global { r.at.len() - 1 } else { r.at.len() }
+    if n == 0 { return if global { "globally" } else { "nowhere on this computer, only listed" } }
+    let there = if n == 1 { "in ${m.places[r.at[r.at.len() - 1]].name}" } else { "in $n projects" }
+    if global { "globally and $there" } else { there }
+}
+
+/// A few places by name: "Global, shop and 2 more". Names at most `most`, and never says
+/// "1 more" where the name would do.
+pub fn Model.name_places(m: Model, places: Vec<u64>, most: u64 = 2) -> str {
+    let n = places.len()
+    let shown = if n <= most + 1 && most > 1 { n } else { std.num.min(n, most) }
+    let out = ""
+    for i in 0..shown {
+        if i > 0 { out.push(if i + 1 == n { " and " } else { ", " }) }
+        out.push(if places[i] == 0 { "Global" } else { m.places[places[i]].name })
+    }
+    if n > shown { out.push(" and ${n - shown} more") }
+    out
+}
+
+/// "8 projects", or "9 places" when one of them is Global.
+pub fn say_places(places: Vec<u64>) -> str { if places.contains(0) { count(places.len(), "place", "places") } else { count(places.len(), "project", "projects") } }
+
+pub fn Model.old_skills(m: Model) -> u64 {
+    let n: u64 = 0
+    for r in m.rows { if !r.old.is_empty() { n += 1 } }
+    n
+}
+
+pub fn Model.old_copies(m: Model) -> u64 {
+    let n: u64 = 0
+    for r in m.rows { n += r.old.len() }
+    n
+}
+
+pub fn Model.say(mut m: Model, text: str, bad: bool, undo: bool) {
+    m.notice = .Some(Notice { text: text.clone(), bad, undo })
+    m.notices += 1
+}
+
+/// The version a skill is pinned to in one place.
+priv fn Model.pin_in(m: Model, place: u64, name: str) -> str {
+    for s in m.places[place].skills { if s.name == name { return s.origin.pinned.clone() } }
+    ""
+}
+
+/// `installs` as people say it: 2.3M, 566K, 14.
+pub fn short_count(n: u64) -> str {
+    if n >= 1_000_000 { let t = (n + 50_000) / 100_000; return "${t / 10}.${t % 10}M" }
+    if n >= 1_000 { return "${n / 1_000}K" }
+    "$n"
+}
+
+/// The first sentences of a long description.
+pub fn brief(text: str) -> str {
+    if text.len() <= 280 { return text.clone() }
+    let end: u64 = 0
+    for i in 0..280u64 { if text.byte(i) == '.' && text.byte(i + 1) == ' ' { end = i + 1 } }
+    if end > 60 { return text[0..end].clone() }
+    let at = text.floor_char_boundary(276)
+    while at > 1 && text.byte(at) != ' ' { at -= 1 }
+    "${text[0..text.floor_char_boundary(at)]}…"
+}
+
+priv fn Model.move_pick(mut m: Model, by: i64) {
+    if !m.reading.is_empty() {
+        for i in 0..m.files.len() { if m.files[i] == m.reading { m.reading = m.files[std.num.clamp(i.to_i64() + by, 0, m.files.len().to_i64() - 1).to_u64()].clone(); return } }
+        return
+    }
+    if m.tab == .Discover {
+        if m.hits.is_empty() { return }
+        let last = m.hits.len().to_i64() - 1
+        m.hit = std.num.clamp(m.hit.to_i64() + by, 0, last).to_u64()
+        m.todo.push(.About(m.hit))
+        return
+    }
+    let seen: Vec<str> = []
+    let at: i64 = 0
+    for r in m.rows { if m.shows(r) { if r.name == m.picked { at = seen.len().to_i64() }; seen.push(r.name.clone()) } }
+    if seen.is_empty() { return }
+    m.picked = seen[std.num.clamp(at + by, 0, seen.len().to_i64() - 1).to_u64()].clone()
+}
+
+/// The installed skill a search result is, if it's installed. A skill with the same name from
+/// another repository is a different skill.
+pub fn Model.installed(m: Model, h: perigee.core.Hit) -> Option<u64> {
+    let .Some(i) = m.row(h.name) else { return .None }
+    if m.rows[i].source == h.source { .Some(i) } else { .None }
+}
+
+/// Installs a search result, asking first if that would replace someone else's skill.
+priv fn Model.install_hit(mut m: Model, at: u64, places: Vec<u64>) {
+    let h = m.hits[at].clone()
+    let from: Option<str> = .None
+    for p in places {
+        for s in m.places[p].skills { if s.name == h.name && s.on_disk() && s.origin.source != h.source { from = .Some(s.origin.source.clone()) } }
+    }
+    if from is .Some(f) { m.ask = .Some(.Replace { hit: at, places: places.clone(), from: f.clone() }); return }
+    m.busy_from = h.source.clone()
+    m.todo.push(.Install { source: h.source, name: h.name, path: h.path, pin: "", places: places.clone() })
+}
+
+/// The open project, if that's where the skill is behind. Its page only updates its own copy.
+pub fn Model.update_here(m: Model, r: Row) -> Option<u64> {
+    if m.tab is .One(p) { if r.old.contains(p) { return .Some(p) } }
+    .None
+}
+
+/// Where the details say a skill is behind. A project's page only speaks for that project.
+pub fn Model.behind(m: Model, r: Row) -> Vec<u64> {
+    if m.tab is .One(p) { return if r.old.contains(p) { [p] } else { [] } }
+    r.old.clone()
+}
+
+/// Whether skills can be fetched. Looking at, reading and removing them works without Git.
+pub fn Model.can_download(m: Model) -> bool { m.git != .Some(false) }
+
+/// Where a skill's own button stands for one kind of change.
+pub fn Model.stage(m: Model, name: str, verb: Verb) -> Stage {
+    if m.busy.is_empty() { return if m.can_download() || verb == .Remove || verb == .Fix { .Ready } else { .Blocked } }
+    let .Some(p) = m.progress else { return .Blocked }
+    if p.verb != verb || !p.names.contains(name) { return .Blocked }
+    if p.failed.contains(name) { .Failed } else if p.done.contains(name) { .Done } else if p.now == name || p.names.len() == 1 { .Working } else { .Waiting }
+}
+
+/// Whether there are several skills to get through, so it's worth saying how far along it is.
+pub fn Model.in_bulk(m: Model, verb: Verb) -> bool { if m.progress is .Some(p) { p.verb == verb && p.names.len() > 1 } else { false } }
+
+/// "Updating 3 of 38".
+pub fn Model.doing(m: Model) -> str {
+    let .Some(p) = m.progress else { return m.busy.clone() }
+    if p.names.len() < 2 { return m.busy.clone() }
+    let at = std.num.min(p.done.len() + p.failed.len() + 1, p.names.len())
+    if p.stopping { return "Stopping" }
+    "${m.busy.split(" ")[0]} $at of ${p.names.len()}"
+}
+
+pub fn Model.step(mut m: Model, name: str, ended: Option<bool>) {
+    if m.progress is .Some(p) {
+        let next = p.clone()
+        match ended { .None => next.now = name.clone(), .Some(true) => next.done.push(name.clone()), .Some(false) => next.failed.push(name.clone()) }
+        m.progress = .Some(move next)
+    }
+}
+
+/// Whether a change is already being made. Only one runs at a time.
+priv fn Model.free(m: Model) -> bool { m.busy.is_empty() }
+
+pub fn Model.act(mut m: Model, move msg: Msg) {
+    match move msg {
+        .Open(t) => {
+            m.tab = t
+            m.reading = ""
+            m.more = false
+            m.find = ""
+            if t != .Discover { m.pick_first() }
+            // Coming back shows what was there before, unless that was an error.
+            else if m.hits.is_empty() { m.act(.Asked(m.query.clone())) }
+        }
+        .Pick(i) => { if i < m.rows.len() { m.picked = m.rows[i].name.clone(); m.more = false; m.reading = ""; m.all_files = false } }
+        .PickHit(i) => { if i < m.hits.len() { m.hit = i; m.more = false; m.todo.push(.About(i)) } }
+        .Typed(text) => {
+            m.find = move text
+            if m.tab == .Settings || m.tab == .Discover { m.tab = .All }
+            m.pick_first()
+        }
+        .Asked(text) => {
+            m.query = move text
+            m.refreshing = false
+            // An old complaint about the connection says nothing about this search.
+            if m.notice is .Some(n) { if n.bad { m.notice = .None } }
+            m.found = .None
+            m.hits = []
+            m.hit = 0
+            m.more = false
+            m.todo.push(.Search(m.query.trim().clone()))
+        }
+        .Find => { m.reading = ""; if m.tab == .Settings { m.act(.Open(.All)) } }
+        .Read(i) => { if i < m.files.len() { m.reading = m.files[i].clone() } }
+        .CloseFile => m.reading = ""
+        .Raw(on) => m.raw = on
+        .AllFiles => m.all_files = !m.all_files
+        .Step(by) => m.move_pick(by)
+        .Rescan => {
+            // A fresh look would shuffle the list under a run through it.
+            if !m.free() { return }
+            m.todo.push(.Look)
+            m.todo.push(.Check)
+            if m.tab == .Discover { m.act(.Refresh) }
+        }
+        .Refresh => {
+            if m.refreshing { return }
+            if m.hits.is_empty() { m.act(.Asked(m.query.clone())); return }
+            m.refreshing = true
+            m.todo.push(.Refresh)
+        }
+        .AddProjects => m.todo.push(.ChooseFolder)
+        .Switch(place) => {
+            if !m.free() || place >= m.places.len() { return }
+            m.busy_at = .Some(place)
+            if m.tab == .Discover {
+                if m.hit >= m.hits.len() { return }
+                let h = m.hits[m.hit].clone()
+                if m.installed(h) is .Some(i) { if m.rows[i].at.contains(place) { m.todo.push(.Remove { name: h.name, places: [place] }); return } }
+                m.install_hit(m.hit, [place])
+                return
+            }
+            let .Some(i) = m.shown() else { return }
+            let r = m.rows[i].clone()
+            if r.at.contains(place) { m.todo.push(.Remove { name: r.name, places: [place] }); return }
+            if r.source.is_empty() { m.say("${r.name} was made by hand, so there's nowhere to download it from.", true, false); return }
+            let pin = m.pin_in(place, r.name)
+            m.todo.push(.Install { source: r.source, name: r.name, path: r.path, pin, places: [place] })
+        }
+        .Install(i) => {
+            if !m.free() || i >= m.hits.len() { return }
+            m.hit = i
+            m.todo.push(.About(i))
+            m.install_hit(i, [0])
+        }
+        .UpdateShown => { if m.free() { if m.shown() is .Some(i) { m.todo.push(.Update { names: [m.rows[i].name.clone()], sure: false, at: m.update_here(m.rows[i]) }) } } }
+        .UpdateAt(place) => {
+            if !m.free() || place >= m.places.len() { return }
+            let name = if m.tab == .Discover { if m.hit < m.hits.len() { m.hits[m.hit].name.clone() } else { "" } } else { m.picked.clone() }
+            if name.is_empty() { return }
+            m.busy_at = .Some(place)
+            m.todo.push(.Update { names: [name], sure: false, at: .Some(place) })
+        }
+        .UpdateRow(i) => { if m.free() && i < m.rows.len() { m.picked = m.rows[i].name.clone(); m.todo.push(.Update { names: [m.rows[i].name.clone()], sure: false, at: .None }) } }
+        .UpdateAll => {
+            if !m.free() { return }
+            let names: Vec<str> = []
+            for r in m.rows { if !r.old.is_empty() { names.push(r.name.clone()) } }
+            if !names.is_empty() { m.todo.push(.Update { names, sure: false, at: .None }) }
+        }
+        .RestoreShown => {
+            if !m.free() { return }
+            if m.shown() is .Some(i) { for p in m.rows[i].missing.clone() { m.todo.push(.Restore { place: p, names: [m.rows[i].name.clone()] }) } }
+        }
+        .RestoreIn(place) => {
+            if !m.free() { return }
+            let names: Vec<str> = []
+            for r in m.rows { if r.missing.contains(place) { names.push(r.name.clone()) } }
+            m.restoring = .Some(place)
+            m.todo.push(.Restore { place, names })
+        }
+        .FixClaude => { if m.free() { if m.shown() is .Some(i) { m.todo.push(.Fix { name: m.rows[i].name.clone() }) } } }
+        .AskRemove => {
+            let .Some(i) = m.shown() else { return }
+            m.ask = .Some(.Remove { name: m.rows[i].name.clone(), keep: m.rows[i].at.contains(0) && m.rows[i].at.len() > 1 })
+        }
+        .KeepGlobal => { if m.ask is .Some(.Remove { name, keep }) { m.ask = .Some(.Remove { name: name.clone(), keep: !keep }) } }
+        .Confirm => {
+            let asked = std.mem.replace(mut m.ask, .None)
+            match move asked {
+                .Some(.Remove { name, keep }) => {
+                    let .Some(i) = m.row(name) else { return }
+                    let places: Vec<u64> = []
+                    for p in m.rows[i].at { if !(keep && p == 0) { places.push(p) } }
+                    for p in m.rows[i].missing { places.push(p) }
+                    m.todo.push(.Remove { name, places })
+                }
+                .Some(.Replace { hit, places, .. }) => {
+                    if hit >= m.hits.len() { return }
+                    let h = m.hits[hit].clone()
+                    m.busy_from = h.source.clone()
+                    m.todo.push(.Install { source: h.source, name: h.name, path: h.path, pin: "", places })
+                }
+                .Some(.Overwrite { names, at, .. }) => m.todo.push(.Update { names, sure: true, at })
+                .None => {}
+            }
+        }
+        .Cancel => {
+            m.busy_at = .None
+            if m.offer.is_some() { m.offer = .None }
+            else if m.ask.is_some() { m.ask = .None }
+            else if !m.reading.is_empty() { m.reading = "" }
+            else if m.tab == .Discover { if !m.query.is_empty() { m.act(.Asked("")) } }
+            else if !m.find.is_empty() { m.act(.Typed("")) }
+        }
+        .Undo => { if m.free() { m.notice = .None; m.todo.push(.Undo) } }
+        .Stop => {
+            if m.progress is .Some(p) { if !p.stopping { let next = p.clone(); next.stopping = true; m.progress = .Some(move next); m.todo.push(.Stop) } }
+        }
+        .Hush => m.notice = .None
+        .Fade(n) => { if n == m.notices { m.notice = .None } }
+        .MorePlaces => m.more = !m.more
+        .Theme(light) => { m.set.system = false; m.set.light = light; m.todo.push(.Save) }
+        .MatchSystem => { m.set.system = true; m.todo.push(.Save) }
+        .FindOnline => {
+            let words = m.find.clone()
+            m.find = ""
+            m.tab = .Discover
+            m.act(.Asked(words))
+        }
+        .Auto => { m.set.auto = !m.set.auto; m.todo.push(.Save) }
+        .Skip => { m.first_run = false; m.todo.push(.Save) }
+        .Begin => m.todo.push(.UseLikely)
+        .ChooseProjects(i) => { if i < m.set.folders.len() { m.todo.push(.Offer(m.set.folders[i].clone())) } }
+        .RemoveFolder(i) => {
+            if i >= m.set.folders.len() { return }
+            let gone = m.set.folders[i].clone()
+            m.set.folders = without(m.set.folders, gone)
+            let left: Vec<str> = []
+            for h in m.set.hidden { if !inside(h, gone) { left.push(h.clone()) } }
+            m.set.hidden = move left
+            m.say("${std.path.file_name(gone) ?? gone} isn't shown any more. Nothing in it was changed.", false, false)
+            m.todo.push(.Save)
+            m.todo.push(.Look)
+        }
+        .Toggle(i) => {
+            if m.offer is .Some(o) {
+                if i >= o.found.len() { return }
+                let next = o.clone()
+                let path = o.found[i].clone()
+                if next.off.contains(path) { next.off = without(next.off, path) } else { next.off.push(path) }
+                m.offer = .Some(move next)
+            }
+        }
+        .TickAll => {
+            if m.offer is .Some(o) {
+                let next = o.clone()
+                next.off = if o.off.is_empty() { o.found.clone() } else { [] }
+                m.offer = .Some(move next)
+            }
+        }
+        .AddOffer => {
+            if m.offer is .Some(o) { if o.off.len() == o.found.len() { return } }
+            let taken = std.mem.replace(mut m.offer, .None)
+            if move taken is .Some(o) {
+                m.set.add_folder(o.folder)
+                let hidden: Vec<str> = []
+                for h in m.set.hidden { if !o.found.contains(h) { hidden.push(h.clone()) } }
+                for h in o.off { hidden.push(h.clone()) }
+                m.set.hidden = move hidden
+                m.first_run = false
+                m.todo.push(.Save)
+                m.todo.push(.Look)
+                m.todo.push(.Check)
+            }
+        }
+        .GetGit => m.todo.push(.GetGit)
+        .ShowFiles => { if m.shown_copy() is .Some((p, s)) { m.todo.push(.Reveal(std.path.join(perigee.core.skill_dir(m.places[p], m.places[p].skills[s]), if m.reading.is_empty() { "SKILL.md" } else { m.reading.clone() }))) } }
+        .Tick => {}
+    }
+}

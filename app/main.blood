@@ -1,0 +1,672 @@
+/// Perigee: every agent skill you have, in one place.
+namespace perigee.app
+
+const W: f32 = 1180.0
+const H: f32 = 760.0
+/// Half a blink, as on a Mac. The library's own field has a cursor that never blinks.
+const BLINK: std.time.Duration = std.time.millis(530)
+const STALE: str = "Couldn't reach skills.sh, so this is the list from before."
+
+/// The popular list, kept between runs because skills.sh is slow to give it.
+@derive(Eq, std.Json)
+struct Shelf { at: i64 = 0, hits: Vec<perigee.core.Hit> = [] }
+
+struct App {
+    m: Model
+    s: Scene
+    home: str
+    config: str
+    /// The last change, for Undo.
+    last: perigee.core.Change = perigee.core.Change {}
+    asked_faces: Vec<str> = []
+    waiting: u64 = 0
+    /// Pictures still coming. Nothing waits for these.
+    faces: u64 = 0
+    turn: u64 = 0
+    search_turn: u64 = 0
+    /// A search waits until typing pauses.
+    search: Option<str> = .None
+    search_at: u64 = 0
+    searching: str = ""
+    /// Recent searches and when they were answered.
+    answers: Vec<(str, Vec<perigee.core.Hit>, u64)> = []
+    base: str = ""
+    shelf: Shelf = Shelf {}
+    fetching: bool = false
+    /// When the cursor next blinks, and whether something was just pressed, which keeps it solid.
+    blink_at: u64 = 0
+    pressed: bool = false
+    /// Blinking redraws the window, so it stops when nobody has been near it for a while.
+    blinking: bool = false
+    pressed_at: u64 = 0
+    in_front: bool = false
+    /// The newest notice that's been set to fade.
+    fading: u64 = 0
+    /// The file `s.page` holds.
+    page_for: str = ""
+    fetch_at: u64 = 0
+    look_at: u64 = 0
+    theme_at: u64 = 0
+    /// The theme on screen, once there is one.
+    themed: Option<bool> = .None
+    check_at: u64 = 0
+}
+
+fn on(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if !(msg is .Tick || msg is .Fade(_)) { app.pressed = true }
+    if msg is .Find { cmds.focus(search_id(app.m.tab)) }
+    if msg is .FindOnline { cmds.focus(search_id(.Discover)) }
+    if msg is .Open(t) { if t == .Discover { cmds.focus(search_id(.Discover)) } }
+    app.m.act(move msg)
+    // Most notices come from background work, between messages, so this catches those too.
+    if app.m.notices != app.fading { app.fading = app.m.notices; fade(app.m, mut cmds) }
+}
+
+priv fn fade(m: Model, mut cmds: ui.Cmds<Msg>) { cmds.after(std.time.seconds(8), .Fade(m.notices)) }
+
+priv fn shelf_file(base: str) -> str { std.path.join(base, "popular.json") }
+
+/// The popular list from last time, or the one that came with the app.
+priv fn load_shelf(base: str) -> Shelf needs { std.sys.Fs, std.sys.Process } {
+    for f in [shelf_file(base), std.path.join(assets_dir(), "popular.json")] {
+        let text = std.sys.Fs.read_text(f) ?? ""
+        if text.is_empty() { continue }
+        if (try std.json.decode<Shelf>(text)).ok() is .Some(s) { if !s.hits.is_empty() { return s.clone() } }
+    }
+    Shelf {}
+}
+
+priv fn show_hits(mut m: Model, move hits: Vec<perigee.core.Hit>) {
+    m.found = .Some(true)
+    m.hits = move hits
+    m.hit = 0
+    if !m.hits.is_empty() { m.todo.push(.About(0)) }
+}
+
+priv fn settings_file(config: str) -> str { std.path.join(config, "perigee/settings.json") }
+
+priv fn load_settings(config: str) -> Option<Settings> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(settings_file(config)) ?? ""
+    if text.is_empty() { return .None }
+    (try std.json.decode<Settings>(text)).ok()
+}
+
+priv fn save_settings(mut m: Model, config: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(std.path.join(config, "perigee"))
+    if (try std.sys.write_text(settings_file(config), std.json.encode_pretty<Settings>(m.set))).is_err() { m.say("Couldn't save your settings.", true, false) }
+}
+
+/// Asks for a folder with the system's own picker. `.None` when it's cancelled.
+priv fn choose_folder(from: str) -> Option<str> needs { ui.desktop.Host, std.sys.Process } {
+    let opts = ui.desktop.OpenFileOptions {
+        title: .Some("Choose your projects folder"), prompt: .Some("Use this folder"), directory: .Some(from.clone())
+        can_choose_files: false, can_choose_directories: true
+    }
+    let picked = try { ui.desktop.open_files(opts)? } catch { _ => return choose_on_linux() }
+    if picked is .Some(paths) { if !paths.is_empty() { return .Some(paths[0].clone()) } }
+    .None
+}
+
+/// Linux has no single picker, so this uses whichever the desktop came with.
+priv fn choose_on_linux() -> Option<str> needs { std.sys.Process } {
+    for tool in ["zenity", "kdialog"] {
+        let cmd = std.sys.command(tool)
+        if tool == "zenity" { std.sys.arg(mut cmd, "--file-selection"); std.sys.arg(mut cmd, "--directory") }
+        else { std.sys.arg(mut cmd, "--getexistingdirectory") }
+        let out = try { std.sys.Process.run(cmd)?.stdout } catch { _ => "" }
+        if !out.trim().is_empty() { return .Some(out.trim().clone()) }
+    }
+    .None
+}
+
+/// Reads a picture. A missing or damaged one leaves a gap instead of stopping the app.
+priv fn picture(mut sh: ui.Window, path: str) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) ?? []
+    let img = try { image.decode(bytes, image.Caps.default())? } catch { _ => return ui.ImageId.none() }
+    sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+}
+
+priv fn load_icons(mut sh: ui.Window, dir: str) -> Icons needs { ui.WindowHost, std.sys.Fs } {
+    Icons {
+        layers: picture(mut sh, "$dir/layers.png"), globe: picture(mut sh, "$dir/globe.png"), download: picture(mut sh, "$dir/download.png")
+        compass: picture(mut sh, "$dir/compass.png"), folder: picture(mut sh, "$dir/folder.png"), folder_plus: picture(mut sh, "$dir/folder-plus.png")
+        refresh: picture(mut sh, "$dir/refresh-cw.png"), settings: picture(mut sh, "$dir/settings-2.png"), search: picture(mut sh, "$dir/search.png")
+        plus: picture(mut sh, "$dir/plus.png"), alert: picture(mut sh, "$dir/circle-alert.png"), check: picture(mut sh, "$dir/check.png")
+        trash: picture(mut sh, "$dir/trash-2.png"), x: picture(mut sh, "$dir/x.png"), back: picture(mut sh, "$dir/arrow-left.png"), claude: picture(mut sh, "$dir/claude-code.png")
+        codex: picture(mut sh, "$dir/codex.png"), opencode: picture(mut sh, "$dir/opencode.png"), cursor: picture(mut sh, "$dir/cursor.png"), gemini: picture(mut sh, "$dir/gemini.png")
+    }
+}
+
+priv fn load_art(mut sh: ui.Window, dir: str) -> Art needs { ui.WindowHost, std.sys.Fs } {
+    Art {
+        dark: load_icons(mut sh, "$dir/dark"), light: load_icons(mut sh, "$dir/light")
+        side_dark: picture(mut sh, "$dir/sidebar-dark.jpg"), side_light: picture(mut sh, "$dir/sidebar-light.jpg")
+        logo_dark: picture(mut sh, "$dir/icon-dark.png"), logo_light: picture(mut sh, "$dir/icon-light.png")
+    }
+}
+
+/// Loads the big pictures a theme needs, the first time it's shown. They're too large to load all
+/// of them for nothing.
+priv fn load_scenes(mut sh: ui.Window, mut art: Art, dir: str, light: bool, first: bool) needs { ui.WindowHost, std.sys.Fs } {
+    if first && art.first.is_none() { art.first = picture(mut sh, "$dir/first-run.jpg") }
+    if light && art.space_light.is_none() { art.space_light = picture(mut sh, "$dir/space-light.jpg"); art.banner_light = picture(mut sh, "$dir/banner-light.jpg") }
+    if !light && art.space.is_none() { art.space = picture(mut sh, "$dir/space.jpg"); art.banner = picture(mut sh, "$dir/banner.jpg") }
+}
+
+/// Whether the system is in dark mode. Linux desktops that follow GNOME's setting can be asked too.
+priv fn system_dark() -> bool needs { perigee.system.Sys, std.sys.Process } {
+    if perigee.system.dark_mode() is .Some(d) { return d }
+    let cmd = std.sys.command("gsettings")
+    for a in ["get", "org.gnome.desktop.interface", "color-scheme"] { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 1_000_000_000)
+    let said = try { std.sys.Process.run(cmd)?.stdout } catch { _ => "dark" }
+    said.contains("dark")
+}
+
+/// Inside the Mac app the pictures are in `Resources`; elsewhere they sit beside the program.
+priv fn assets_dir() -> str needs { std.sys.Fs, std.sys.Process } {
+    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    for d in [std.path.join(here, "../Resources/assets"), std.path.join(here, "assets"), std.path.join(here, "../app/assets")] {
+        if std.sys.Fs.exists(d) ?? false { return d.clone() }
+    }
+    "assets"
+}
+
+/// Matches the Dock icon to the theme. If it can't, the usual icon stays.
+priv fn show_in_dock(dir: str, light: bool) needs { perigee.system.Sys } { let _ = perigee.system.set_icon("$dir/${if light { "dock-light.png" } else { "dock-dark.png" }}") }
+
+priv fn agents_here(home: str) -> Vec<u64> needs { std.sys.Fs } {
+    let out: Vec<u64> = []
+    let marks: [str; 5] = [".claude", ".codex", ".config/opencode", ".cursor", ".gemini"]
+    for i in 0..5u64 { if std.sys.Fs.exists(std.path.join(home, marks[i])) ?? false { out.push(i) } }
+    out
+}
+
+priv fn targets(m: Model, places: Vec<u64>) -> Vec<perigee.core.Target> {
+    let out: Vec<perigee.core.Target> = []
+    for p in places { if p < m.places.len() { out.push(m.places[p].target(p == 0)) } }
+    out
+}
+
+/// The skill's own record in a place.
+priv fn record_in(m: Model, place: u64, name: str) -> Option<perigee.core.Skill> {
+    for s in m.places[place].skills { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+/// One item for each version a skill is pinned to, since those need different files.
+priv fn items_for(m: Model, name: str, places: Vec<u64>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for p in places {
+        let .Some(s) = record_in(m, p, name) else { continue }
+        if s.origin.source.is_empty() { continue }
+        let w = perigee.core.Wanted { source: s.origin.source.clone(), name: name.clone(), hint: s.origin.path.clone(), pin: s.origin.pinned.clone() }
+        let found = false
+        for i in 0..out.len() { if out[i].want == w { out[i].targets.push(m.places[p].target(p == 0)); found = true } }
+        if !found { out.push(Item { targets: [m.places[p].target(p == 0)], want: w }) }
+    }
+    out
+}
+
+pub fn main() -> u8 { provide { ui.WindowHost, ui.desktop.Host.Live, std.sys.Host, std.tasks.PoolTasks, perigee.system.Sys } { run() } }
+
+priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let args = std.os.args()
+    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
+    let config = std.sys.config_dir() ?? home.clone()
+    let base = std.path.join(std.sys.cache_dir() ?? std.sys.temp_dir(), "perigee")
+    // `FOLDER --shot FILE SCREEN` draws a screen off screen and saves it, for checking the design.
+    let shot: str = if args.len() > 2 && args[1] == "--shot" { args[2].clone() } else { "" }
+    // `--drive SCRIPT` uses the app from a script instead. See `drive.blood`.
+    let script: Vec<str> = []
+    if args.len() > 1 && args[0] == "--drive" { for step in args[1].split(";") { script.push(step.trim().clone()) } }
+    let driven = !script.is_empty()
+    let size = ui.app.Size { w: W, h: H }
+    if driven {
+        let n = script[0].split(" ")
+        if n[0] == "size" && n.len() == 3 { size = ui.app.Size { w: (std.num.parse_i64(n[1]) ?? 1180).to_f32(), h: (std.num.parse_i64(n[2]) ?? 760).to_f32() }; script[0] = "wait 0" }
+    }
+    let at_step: u64 = 0
+    let quiet_turns: u64 = 0
+    let screen: str = if args.len() > 3 { args[3].clone() } else { "" }
+    let kept = load_settings(config)
+    let m = Model { first_run: kept.is_none() && (args.is_empty() || driven), set: (kept ?? Settings {}).modern() }
+    if !args.is_empty() && !driven { m.set.folders = [args[0].clone()] }
+    if !shot.is_empty() { m.set.system = false; m.set.light = screen.contains("light") }
+    m.os_dark = system_dark()
+    if screen.contains("first") { m.first_run = true }
+    let mac = std.os.target() == .MacOs
+    let s = Scene { look: Look.of(m.is_light()), icons: Icons {}, art: Art {}, faces: [], top: top_space(std.os.target()), mac, agents: if m.first_run { agents_here(home) } else { [] }, likely: if m.first_run { perigee.core.likely_folder(home) } else { .None }, home: home.clone(), reveal: reveal_label(std.os.target()), page: Page {} }
+    let app = App { m, s, home, config, base: base.clone(), shelf: load_shelf(base) }
+    let _ = app.m.take(look(app.m.set, app.home))
+    if !app.m.first_run { app.m.todo.push(.Check) }
+    tidy(base)
+    let dir = assets_dir()
+    let r = if shot.is_empty() && !driven { ui.app.Runner.open<ui.app.Main, Msg>() } else { ui.app.Runner.open_headless<ui.app.Main, Msg>() }
+    // Each kind of work has its own queue, so a long update check never holds up a search.
+    let slow = std.sync.Channel.new<Job>(0)
+    let quick = std.sync.Channel.new<Job>(0)
+    let hands = std.sync.Channel.new<Job>(0)
+    let stop = std.sync.Channel.new<bool>(0)
+    let faces = std.sync.Channel.new<Job>(0)
+    let done = std.sync.Channel.new<Done>(0)
+    scope {
+        let w1 = fork { serve(slow, done, stop, base) }
+        let w2 = fork { serve(quick, done, stop, base) }
+        let w3 = fork { serve(hands, done, stop, base) }
+        let w4 = fork { serve(faces, done, stop, base) }
+        let w5 = fork { serve(faces, done, stop, base) }
+        let w6 = fork { serve(faces, done, stop, base) }
+        let _ = quick.try_send(.Tools)
+        let loaded = false
+        let settled: u64 = 0
+        let staged = false
+        while r.next(mut app,
+            { a, mut sh =>
+                sh.window_with(ui.app.MAIN, "Perigee", ui.app.WindowSpec {
+                    kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 940.0, h: 600.0 }) }
+                    theme: if a.m.is_light() && !a.m.first_run { .Light } else { .Dark }
+                })
+                if a.waiting > 0 || a.search.is_some() { sh.every("work", std.time.millis(80), .Tick) }
+                else if a.faces > 0 || a.fetching { sh.every("work", std.time.millis(400), .Tick) }
+                if a.m.notices != a.fading { sh.every("notice", std.time.millis(200), .Tick) }
+                if a.blinking { sh.every("blink", BLINK, .Tick) }
+                if a.m.set.system { sh.every("theme", std.time.seconds(1), .Tick) }
+                if a.m.set.auto && !a.m.first_run { sh.every("look", std.time.seconds(2), .Tick) }
+            },
+            { _id, a, mut v => draw(a.m, a.s, mut v) },
+            { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) })
+        {
+            if !loaded {
+                loaded = true
+                let opened = r.with_window(ui.app.MAIN) { mut sh => app.s.art = load_art(mut sh, dir) }
+                if !opened { std.sys.Process.exit(2) }
+                r.invalidate_all()
+            }
+            let now = std.sys.Clock.now()
+            if app.m.set.system && now >= app.theme_at {
+                app.m.os_dark = system_dark()
+                app.theme_at = now + (if std.os.target() == .Linux { 5_000_000_000u64 } else { 900_000_000u64 })
+            }
+            let in_front = match r.window(ui.app.MAIN) { .Some(w) => w.focused, .None => false }
+            if in_front && !app.in_front {
+                app.pressed = true
+                // Coming back is when Git may have just been installed.
+                if app.m.git != .Some(true) { let _ = quick.try_send(.Tools) }
+            }
+            app.in_front = in_front
+            if app.pressed { app.pressed_at = now }
+            app.blinking = has_search(app.m) && (in_front || driven) && now - app.pressed_at < 10_000_000_000
+            if app.pressed || now >= app.blink_at {
+                let on = app.pressed || !app.s.caret || !app.blinking
+                app.pressed = false
+                app.blink_at = now + 520_000_000
+                if on != app.s.caret { app.s.caret = on; r.invalidate_all() }
+            }
+            let light = app.m.is_light()
+            if app.themed != .Some(light) || (app.m.first_run && app.s.art.first.is_none()) {
+                app.themed = .Some(light)
+                app.s.look = Look.of(light)
+                app.s.icons = if light { app.s.art.light } else { app.s.art.dark }
+                let first = app.m.first_run
+                let _ = r.with_window(ui.app.MAIN) { mut sh => load_scenes(mut sh, mut app.s.art, dir, light, first) }
+                show_in_dock(dir, light)
+                r.invalidate_all()
+            }
+            while done.try_recv() is .Ok(d) {
+                if d is .Face { .. } { app.faces -= 1 } else if d is .Popular { .. } { app.fetching = false } else if d is .Step { .. } || d is .Tools { .. } {} else { app.waiting -= 1 }
+                if d is .Face { owner, file: .Some(path) } {
+                    let _ = r.with_window(ui.app.MAIN) { mut sh => { let id = picture(mut sh, path); if !id.is_none() { app.s.faces.push((owner.clone(), id)) } } }
+                }
+                finish(mut app, move d)
+                r.invalidate_all()
+            }
+            // A quick look for projects and skills that changed outside Perigee.
+            if app.m.set.auto && !app.m.first_run && app.m.busy.is_empty() && now >= app.look_at && shot.is_empty() {
+                let fresh = look(app.m.set, app.home)
+                let took = std.sys.Clock.now() - now
+                app.look_at = now + std.num.max(1_800_000_000, took * 40)
+                if fresh != app.m.places { taken(mut app, move fresh); app.m.todo.push(.Check); r.invalidate_all() }
+            }
+            // A long-running window checks for updates again every six hours.
+            if app.m.set.auto && !app.m.first_run && now >= app.check_at {
+                if app.check_at > 0 && !app.m.checking { app.m.todo.push(.Check) }
+                app.check_at = now + 21_600_000_000_000
+            }
+            let shown = "${app.m.picked}\n${match app.m.shown_copy() { .Some((p, _)) => app.m.places[p].path.clone(), .None => "" }}"
+            if app.m.files_for != shown {
+                app.m.files = files_of(app.m)
+                app.m.files_for = shown
+                r.invalidate_all()
+            }
+            let open_file = if app.m.reading.is_empty() { "" } else { "${app.m.looks}\n${app.m.files_for}\n${app.m.reading}" }
+            if app.page_for != open_file {
+                let _ = r.with_window(ui.app.MAIN) { mut sh => open_page(mut sh, mut app) }
+                app.page_for = open_file
+                r.invalidate_all()
+            }
+            // Refreshed out of sight, on its own queue so a search never waits for it.
+            if !app.m.first_run && shot.is_empty() && !app.fetching && now >= app.fetch_at && std.sys.Clock.wall().ns - app.shelf.at > 21_600_000_000_000 {
+                app.fetching = true
+                app.fetch_at = now + 120_000_000_000
+                let _ = faces.try_send(.Popular)
+            }
+            if app.search.is_some() && now >= app.search_at {
+                let words = std.mem.replace(mut app.search, .None) ?? ""
+                app.search_turn += 1
+                app.waiting += 1
+                app.searching = words.clone()
+                let _ = quick.try_send(.Find { turn: app.search_turn, words })
+            }
+            let todo = std.mem.replace(mut app.m.todo, [])
+            if !todo.is_empty() { r.invalidate_all() }
+            for t in move todo {
+                match move t {
+                    .Look => taken(mut app, look(app.m.set, app.home))
+                    .Check => { app.turn += 1; app.m.checking = true; app.waiting += 1; let _ = slow.try_send(.Check { turn: app.turn, places: app.m.places.clone() }) }
+                    .ChooseFolder => { if choose_folder(if app.m.set.folders.is_empty() { app.home } else { app.m.set.folders[0] }) is .Some(f) { offer(mut app.m, f) } }
+                    .UseLikely => { if app.s.likely is .Some((f, _)) { offer(mut app.m, f.clone()) } }
+                    .Offer(f) => offer(mut app.m, f)
+                    .Reveal(path) => { if !reveal(path) { app.m.say("Couldn't open the folder.", true, false) } }
+                    .Refresh => {
+                        let words = app.m.query.trim().clone()
+                        if words.is_empty() {
+                            // One may be on its way already, in which case that's the one.
+                            if !app.fetching { app.fetching = true; app.fetch_at = now + 120_000_000_000; let _ = faces.try_send(.Popular) }
+                        } else {
+                            app.search = .None
+                            app.search_turn += 1
+                            app.waiting += 1
+                            app.searching = words.clone()
+                            let _ = quick.try_send(.Find { turn: app.search_turn, words })
+                        }
+                    }
+                    .Search(words) => {
+                        // Whatever is still on its way is for the last thing typed.
+                        app.search = .None
+                        app.search_turn += 1
+                        let ready: Option<Vec<perigee.core.Hit>> = .None
+                        if words.is_empty() { if !app.shelf.hits.is_empty() { ready = .Some(app.shelf.hits.clone()) } }
+                        else { for (w, hits, at) in app.answers { if w == words && now - at < 600_000_000_000 { ready = .Some(hits.clone()) } } }
+                        if ready is .Some(hits) { show_hits(mut app.m, hits.clone()) }
+                        else if !words.is_empty() { app.search = .Some(words); app.search_at = now + 280_000_000 }
+                        else { app.fetch_at = 0 }
+                    }
+                    .About(i) => {
+                        if i < app.m.hits.len() {
+                            let h = app.m.hits[i].clone()
+                            let known = false
+                            for (k, text) in app.m.hit_about { if k == "${h.source}/${h.name}" && !text.is_empty() { known = true } }
+                            if !known && app.m.can_download() { app.waiting += 1; let _ = quick.try_send(.About { hit: h }) }
+                        }
+                    }
+                    .Install { source, name, path, pin, places } => {
+                        let it = Item { targets: targets(app.m, places), want: perigee.core.Wanted { source, name: name.clone(), hint: path, pin } }
+                        let place = if places.len() == 1 && places[0] != 0 { " in ${app.m.places[places[0]].name}" } else { " globally" }
+                        begin(mut app, hands, stop, .Install, [it], "Installing $name", "Installed $name$place")
+                    }
+                    .Update { names, sure, at } => {
+                        let edited: Vec<str> = []
+                        let items: Vec<Item> = []
+                        for n in names {
+                            let .Some(i) = app.m.row(n) else { continue }
+                            let old: Vec<u64> = if at is .Some(p) { [p] } else { app.m.rows[i].old.clone() }
+                            for p in old { if record_in(app.m, p, n) is .Some(k) { if perigee.core.edited(app.m.places[p].target(p == 0), k) == .Some(true) && !edited.contains(n) { edited.push(n.clone()) } } }
+                            for it in items_for(app.m, n, old) { items.push(it.clone()) }
+                        }
+                        if !edited.is_empty() && !sure { app.m.ask = .Some(.Overwrite { names, edited, at }); continue }
+                        let n = items.len()
+                        if n > 0 { begin(mut app, hands, stop, .Update, items, if names.len() == 1 { "Updating ${names[0]}" } else { "Updating ${names.len()} skills" }, if names.len() == 1 { let p: Vec<u64> = []; if app.m.row(names[0]) is .Some(i) { p = if at is .Some(one) { [one] } else { app.m.rows[i].old.clone() } }; "Updated ${names[0]} ${if p.len() == 1 { if p[0] == 0 { "globally" } else { "in ${app.m.places[p[0]].name}" } } else { "in ${say_places(p)}" }}" } else { "" }) }
+                    }
+                    .Restore { place, names } => {
+                        let items: Vec<Item> = []
+                        for n in names { for it in items_for(app.m, n, [place]) { items.push(it.clone()) } }
+                        if items.is_empty() { app.m.say("The project doesn't say where to get it from.", true, false); continue }
+                        begin(mut app, hands, stop, .Install, items, if names.len() == 1 { "Restoring ${names[0]}" } else { "Restoring ${names.len()} skills" }, if names.len() == 1 { "Restored ${names[0]}" } else { "" })
+                    }
+                    .Remove { name, places } => {
+                        let it = Item { targets: targets(app.m, places), want: perigee.core.Wanted { source: "", name: name.clone() } }
+                        let place = if places.len() == 1 { " from ${if places[0] == 0 { "Global" } else { app.m.places[places[0]].name.clone() }}" } else { " from ${say_places(places)}" }
+                        begin(mut app, hands, stop, .Remove, [it], "Removing $name", "Removed $name$place")
+                    }
+                    .Fix { name } => {
+                        if app.m.row(name) is .Some(i) {
+                            let it = Item { targets: targets(app.m, app.m.rows[i].hidden.clone()), want: perigee.core.Wanted { source: "", name: name.clone() } }
+                            begin(mut app, hands, stop, .Fix, [it], "Fixing $name", "Claude Code can see $name now")
+                        }
+                    }
+                    .GetGit => { if !get_git() { app.m.say("Get Git from git-scm.com, then come back here.", false, false) } else if std.os.target() == .MacOs { app.m.say("Follow Apple's installer, then come back here.", false, false) } }
+                    .Stop => { let _ = stop.try_send(true) }
+                    .Undo => {
+                        if app.last.steps.is_empty() { app.m.say("There's nothing to undo.", false, false) }
+                        if !app.last.steps.is_empty() {
+                            app.m.busy = "Undoing"
+                            app.waiting += 1
+                            let _ = hands.try_send(.Undo { change: std.mem.replace(mut app.last, perigee.core.Change {}) })
+                        }
+                    }
+                    .Save => {
+                        save_settings(mut app.m, app.config)
+                    }
+                }
+            }
+            // Publishers' pictures, asked for once each.
+            let owners: Vec<str> = []
+            for row in app.m.rows { if row.source.contains("/") { owners.push(row.source.split("/")[0].clone()) } }
+            for h in app.m.hits { if owners.len() < 400 { owners.push(h.source.split("/")[0].clone()) } }
+            for o in move owners { if !app.asked_faces.contains(o) { app.asked_faces.push(o.clone()); app.faces += 1; let _ = faces.try_send(.Face { owner: o }) } }
+            if driven {
+                r.wake_now()
+                let hurry = at_step < script.len() && script[at_step].starts_with("!")
+                if hurry || (app.waiting == 0 && app.search.is_none() && app.m.todo.is_empty()) { quiet_turns += 1 } else { quiet_turns = 0 }
+                if quiet_turns > 12 {
+                    quiet_turns = 0
+                    if at_step >= script.len() { std.sys.Process.exit(0) }
+                    let step = script[at_step].clone()
+                    if step.starts_with("!") { step = step[1..step.len()].clone() }
+                    at_step += 1
+                    let ok = true
+                    if step.starts_with("wait ") { std.sys.Clock.sleep(std.time.millis(std.num.parse_i64(step[5..step.len()]) ?? 0)) }
+                    else if step == "quit" { r.request_quit() }
+                    else if step == "say" { std.sys.Stdio.eprintln(app.m.summary()) }
+                    else if step.starts_with("shot ") { let _ = r.with_window(ui.app.MAIN) { mut sh => ok = sh.screenshot(step[5..step.len()]) } }
+                    else { let _ = r.with_window(ui.app.MAIN) { mut sh => ok = press(sh, step) } }
+                    if !ok { std.sys.Stdio.eprintln("couldn't: $step"); std.sys.Process.exit(4) }
+                }
+            }
+            if !shot.is_empty() && app.waiting == 0 && app.search.is_none() {
+                if !staged { staged = true; stage(mut app.m, screen); r.invalidate_all(); r.wake_now(); continue }
+                settled += 1
+                r.wake_now()
+                if settled > 6 {
+                    let ok = false
+                    let _ = r.with_window(ui.app.MAIN) { mut sh => ok = sh.screenshot(shot) }
+                    std.sys.Process.exit(if ok { 0 } else { 3 })
+                }
+            }
+        }
+        // Never quit halfway through changing someone's files.
+        if !app.m.busy.is_empty() { let _ = stop.try_send(true) }
+        while !app.m.busy.is_empty() { match try done.recv() { .Ok(d) => finish(mut app, move d), .Err(_) => break } }
+        // A download may still be running. A closed window doesn't wait for it.
+        std.sys.Process.exit(0)
+        std.sync.Channel.close(slow); std.sync.Channel.close(quick); std.sync.Channel.close(hands); std.sync.Channel.close(faces)
+        std.tasks.Task.join_ok(move w1); std.tasks.Task.join_ok(move w2); std.tasks.Task.join_ok(move w3)
+        std.tasks.Task.join_ok(move w4); std.tasks.Task.join_ok(move w5); std.tasks.Task.join_ok(move w6)
+    }
+    std.sync.Channel.release(move slow); std.sync.Channel.release(move quick); std.sync.Channel.release(move hands)
+    std.sync.Channel.release(move stop); std.sync.Channel.release(move faces); std.sync.Channel.release(move done)
+    r.close()
+    0
+}
+
+/// Sets up a screen for a picture.
+priv fn stage(mut m: Model, screen: str) {
+    if screen.contains("updates") { m.act(.Open(.Updates)) }
+    if screen.contains("discover") { m.act(.Open(.Discover)) }
+    if screen.contains("settings") { m.act(.Open(.Settings)) }
+    if screen.contains("find") { m.act(.Typed("test")) }
+    if screen.contains("lost") { for i in 1..m.places.len() { let gone = false; for s in m.places[i].skills { if s.missing() { gone = true } }; if gone { m.act(.Open(.One(i))); break } } }
+    if screen.contains("remove") { m.act(.AskRemove) }
+    if screen.contains("hidden") { for i in 0..m.rows.len() { if !m.rows[i].hidden.is_empty() { m.act(.Pick(i)); break } } }
+    if screen.contains("loading") { m.tab = .Discover; m.found = .None; m.hits = [] }
+    if screen.contains("read") { m.reading = "SKILL.md" }
+    if screen.contains("refreshing") { m.act(.Open(.Discover)); m.refreshing = true }
+    if screen.contains("gitless") { m.git = .Some(false) }
+    if screen.contains("checking") { m.checking = true }
+    if screen.contains("busy") { m.busy = "Installing supabase-postgres-best-practices" }
+    if screen.contains("fresh") { m.stale = []; m.mark_old(); m.tab = .Updates }
+    if screen.contains("offer") { m.act(if m.first_run { .Begin } else { .ChooseProjects(0) }) }
+    if screen.contains("notice") { m.say("Removed frontend-design from vertex", false, true) }
+}
+
+priv fn serve(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, stop: std.sync.Channel<bool>, base: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    while true { match try jobs.recv() { .Ok(job) => { let _ = done.send(work(move job, base, done, stop)) }, .Err(_) => return } }
+}
+
+priv fn begin(mut app: App, hands: std.sync.Channel<Job>, stop: std.sync.Channel<bool>, verb: Verb, move items: Vec<Item>, busy: str, saying: str) {
+    app.m.busy = busy.clone()
+    let names: Vec<str> = []
+    for it in items { if !names.contains(it.want.name) { names.push(it.want.name.clone()) } }
+    app.m.progress = .Some(Progress { verb, names })
+    app.m.notice = .None
+    // A press of Stop that came too late was about the last run.
+    while stop.try_recv() is .Ok(_) {}
+    app.waiting += 1
+    let _ = hands.try_send(.Change { verb, items, saying: saying.clone() })
+}
+
+/// Lists a folder's projects for the user to tick. Ones they left out before stay unticked.
+priv fn offer(mut m: Model, folder: str) needs { std.sys.Fs } {
+    let found = perigee.core.find_projects(folder)
+    let off: Vec<str> = []
+    for p in found { if m.set.hidden.contains(p) { off.push(p.clone()) } }
+    m.offer = .Some(Offer { folder: folder.clone(), found, off })
+}
+
+priv fn files_of(m: Model) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if m.shown_copy() is .Some((p, s)) {
+        for f in perigee.core.local_files(perigee.core.skill_dir(m.places[p], m.places[p].skills[s])) ?? [] { out.push(f.path.clone()) }
+    }
+    out
+}
+
+/// Reads the file being opened, and lets go of the last one's picture.
+priv fn open_page(mut sh: ui.Window, mut app: App) needs { ui.WindowHost, std.sys.Fs } {
+    if !app.s.page.image.is_none() { sh.release_image(app.s.page.image) }
+    app.s.page = Page {}
+    if app.m.reading.is_empty() { return }
+    let .Some((p, k)) = app.m.shown_copy() else { app.m.reading = ""; return }
+    let path = std.path.join(perigee.core.skill_dir(app.m.places[p], app.m.places[p].skills[k]), app.m.reading)
+    let size = try { std.sys.Fs.stat(path)?.len } catch { _ => { app.m.reading = ""; return } }
+    if size > MOST_BYTES { app.s.page = Page { sort: .TooBig }; return }
+    let bytes = std.sys.Fs.read(path) ?? []
+    if image.probe(bytes, image.Caps.default()) is .Some(_) {
+        let img = try { image.decode(bytes, image.Caps.default())? } catch { _ => { app.s.page = Page { sort: .Unknown }; return } }
+        let id = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+        app.s.page = Page { sort: if id.is_none() { .Unknown } else { .Picture }, image: id, w: img.w.to_f32(), h: img.h.to_f32() }
+        return
+    }
+    app.s.page = page_of(app.m.reading, bytes)
+}
+
+/// Starts installing Git: Apple's own installer on a Mac, and the download page elsewhere.
+priv fn get_git() -> bool needs { ui.desktop.Host, std.sys.Process } {
+    if std.os.target() == .MacOs {
+        let cmd = std.sys.command("/usr/bin/xcode-select")
+        std.sys.arg(mut cmd, "--install")
+        let started = try { let _ = std.sys.Process.run(cmd)?; true } catch { _ => false }
+        if started { return true }
+    }
+    let page = "https://git-scm.com/downloads"
+    if (try ui.desktop.open_url(page)).is_ok() { return true }
+    let cmd = std.sys.command("xdg-open")
+    std.sys.arg(mut cmd, page)
+    try { let _ = std.sys.Process.run(cmd)?; true } catch { _ => false }
+}
+
+/// Opens the folder a file is in.
+priv fn reveal(path: str) -> bool needs { ui.desktop.Host, std.sys.Process } {
+    if (try ui.desktop.reveal_file(path)).is_ok() { return true }
+    let cmd = std.sys.command("xdg-open")
+    std.sys.arg(mut cmd, std.path.parent(path) ?? "/")
+    try { let _ = std.sys.Process.run(cmd)?; true } catch { _ => false }
+}
+
+/// Shows a fresh look at the disk, and says so when projects have gone.
+priv fn taken(mut app: App, move places: Vec<perigee.core.Place>) needs { std.sys.Fs } {
+    let gone = app.m.take(move places)
+    if !gone.is_empty() { app.m.say("${if gone.len() == 1 { "1 deleted project" } else { "${gone.len()} deleted projects" }} removed: ${std.text.join(gone, ", ")}", false, false) }
+}
+
+priv fn finish(mut app: App, move d: Done) needs { std.sys.Fs, std.sys.Clock } {
+    match move d {
+        .Checked { turn, places, found, git } => { if turn == app.turn { app.m.git = .Some(git); app.m.checked(places, found) } }
+        .Found { turn, hits } => {
+            if turn != app.search_turn || app.search.is_some() { return }
+            if hits is .Some(h) {
+                if app.answers.len() >= 40 { app.answers.clear() }
+                app.answers.push((app.searching.clone(), h.clone(), std.sys.Clock.now()))
+            }
+            let again = app.m.refreshing
+            app.m.refreshing = false
+            if again && hits.is_none() { app.m.say(STALE, true, false); return }
+            app.m.found = .Some(hits.is_some())
+            app.m.hits = hits ?? []
+            app.m.hit = 0
+            if !app.m.hits.is_empty() { app.m.todo.push(.About(0)) }
+        }
+        .Popular { hits } => {
+            let popular = app.m.query.trim().is_empty()
+            let asked = app.m.refreshing && popular
+            if asked { app.m.refreshing = false }
+            let waiting = popular && (asked || (app.m.tab == .Discover && app.m.hits.is_empty()))
+            if hits is .Some(h) {
+                if !h.is_empty() {
+                    app.shelf = Shelf { at: std.sys.Clock.wall().ns, hits: h.clone() }
+                    let _ = try std.sys.Fs.make_dir_all(app.base)
+                    let _ = try std.sys.write_text(shelf_file(app.base), std.json.encode<Shelf>(app.shelf))
+                }
+                // A list someone is reading isn't swapped under them. The new one shows next time.
+                if waiting { show_hits(mut app.m, h.clone()) }
+            } else if asked { app.m.say(STALE, true, false) } else if waiting { app.m.found = .Some(false) }
+        }
+        .About { key, text } => app.m.hit_about.push((key, text))
+        .Face { .. } => {}
+        .Tools { git } => {
+            let back = git && app.m.git == .Some(false)
+            app.m.git = .Some(git)
+            if back { app.m.say("Git is here now, so everything works.", false, false); app.m.todo.push(.Check) }
+        }
+        .Step { name, ended } => app.m.step(name, ended)
+        .Changed { left, verb, saying, change, copies, worked, failed, why } => {
+            app.m.busy = ""
+            app.m.busy_at = .None
+            app.m.busy_from = ""
+            app.m.progress = .None
+            app.m.restoring = .None
+            if !change.steps.is_empty() { app.last = move change }
+            if verb == .Update || verb == .Install { app.m.freshen(copies) }
+            let _ = app.m.take(look(app.m.set, app.home))
+            let can_undo = !worked.is_empty()
+            if failed.is_empty() {
+                let past = match verb { .Install => "Restored", .Update => "Updated", .Remove => "Removed", .Fix => "Fixed" }
+                let what = if saying.is_empty() { "$past ${count(worked.len(), "skill", "skills")}" } else { saying }
+                app.m.say(if left > 0 { "$what, then stopped. ${count(left, "is", "are")} left." } else { what }, false, can_undo)
+            } else {
+                app.m.say(if worked.is_empty() { why } else { "${worked.len()} done, but ${failed[0]}${if failed.len() > 1 { " and ${failed.len() - 1} more" } else { "" }} failed. $why" }, true, can_undo)
+            }
+        }
+        .Undone { all } => {
+            app.m.busy = ""
+            app.m.busy_at = .None
+            app.m.busy_from = ""
+            app.m.progress = .None
+            app.m.restoring = .None
+            let _ = app.m.take(look(app.m.set, app.home))
+            app.m.say(if all { "Undone" } else { "Some of it couldn't be put back" }, !all, false)
+            app.m.todo.push(.Check)
+        }
+    }
+}

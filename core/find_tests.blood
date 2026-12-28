@@ -1,0 +1,28 @@
+namespace perigee.core
+
+test "reads skills.sh's answer and skips what can't be installed" {
+    let got = parse_hits(r#"{"skills":[{"skillId":"tidy","source":"a/b","installs":12},{"skillId":"lark","source":"open.feishu.cn","installs":5},{"skillId":"../x","source":"a/b"}]}"#)
+    let .Some(hits) = got else { assert false; return }
+    assert hits.len() == 1
+    assert hits[0] == Hit { name: "tidy", source: "a/b", installs: 12 }
+    assert parse_hits("<html>").is_none()
+}
+
+test "finds the repository in links people paste" {
+    for good in ["https://github.com/a/b", "github.com/a/b.git", "https://www.github.com/a/b/tree/main/skills/x", " a/b "] { assert repo_in(good) == .Some("a/b") }
+    for bad in ["react testing", "https://example.com/a/b", "a/b/c", "a", ""] { assert repo_in(bad).is_none() }
+}
+
+test "lists a repository's skills once each" {
+    let f: Vec<FileMark> = [FileMark { path: "SKILL.md", sha: "1" }, FileMark { path: "skills/tidy/SKILL.md", sha: "1" }, FileMark { path: "old/tidy/SKILL.md", sha: "1" }, FileMark { path: "docs/readme.md", sha: "1" }]
+    let got = hits_in(f, "a/b", "b")
+    assert got.len() == 2
+    assert got[0].name == "b"
+    assert got[1].path == "skills/tidy/SKILL.md"
+}
+
+test "goes by the name inside a skill, and leaves out the ones kept inside another" {
+    let got = names_from("HEAD:skills/taste/SKILL.md:name: \"design-taste\"\nHEAD:skills/taste/SKILL.md:name: later in the text\nHEAD:skills/taste/sub/mark/SKILL.md:name: mark\nHEAD:SKILL.md:name: whole\nHEAD:x/SKILL.md:name: ../bad\n", "HEAD")
+    assert got == [("skills/taste/SKILL.md", "design-taste"), ("skills/taste/sub/mark/SKILL.md", "mark"), ("SKILL.md", "whole")]
+    assert outermost(got) == [("skills/taste/SKILL.md", "design-taste"), ("SKILL.md", "whole")]
+}

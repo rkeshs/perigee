@@ -1,0 +1,365 @@
+{
+"at": 0,
+"hits": [
+{
+"name": "find-skills",
+"source": "vercel-labs/skills",
+"installs": 4932546,
+"path": ""
+},
+{
+"name": "agent-browser",
+"source": "vercel-labs/agent-browser",
+"installs": 2274319,
+"path": ""
+},
+{
+"name": "hyperframes-cli",
+"source": "heygen-com/hyperframes",
+"installs": 2069612,
+"path": ""
+},
+{
+"name": "hyperframes",
+"source": "heygen-com/hyperframes",
+"installs": 2046728,
+"path": ""
+},
+{
+"name": "media-use",
+"source": "heygen-com/hyperframes",
+"installs": 1941465,
+"path": ""
+},
+{
+"name": "grill-me",
+"source": "mattpocock/skills",
+"installs": 1775932,
+"path": ""
+},
+{
+"name": "hyperframes-registry",
+"source": "heygen-com/hyperframes",
+"installs": 1802904,
+"path": ""
+},
+{
+"name": "grill-with-docs",
+"source": "mattpocock/skills",
+"installs": 1501574,
+"path": ""
+},
+{
+"name": "improve-codebase-architecture",
+"source": "mattpocock/skills",
+"installs": 1422295,
+"path": ""
+},
+{
+"name": "tdd",
+"source": "mattpocock/skills",
+"installs": 1401350,
+"path": ""
+},
+{
+"name": "grilling",
+"source": "mattpocock/skills",
+"installs": 1342185,
+"path": ""
+},
+{
+"name": "frontend-design",
+"source": "anthropics/skills",
+"installs": 1305637,
+"path": ""
+},
+{
+"name": "setup-matt-pocock-skills",
+"source": "mattpocock/skills",
+"installs": 1295758,
+"path": ""
+},
+{
+"name": "handoff",
+"source": "mattpocock/skills",
+"installs": 1291699,
+"path": ""
+},
+{
+"name": "prototype",
+"source": "mattpocock/skills",
+"installs": 1231221,
+"path": ""
+},
+{
+"name": "triage",
+"source": "mattpocock/skills",
+"installs": 1211395,
+"path": ""
+},
+{
+"name": "remotion-best-practices",
+"source": "remotion-dev/skills",
+"installs": 1184473,
+"path": ""
+},
+{
+"name": "domain-modeling",
+"source": "mattpocock/skills",
+"installs": 1159219,
+"path": ""
+},
+{
+"name": "codebase-design",
+"source": "mattpocock/skills",
+"installs": 1114968,
+"path": ""
+},
+{
+"name": "teach",
+"source": "mattpocock/skills",
+"installs": 1090633,
+"path": ""
+},
+{
+"name": "diagnosing-bugs",
+"source": "mattpocock/skills",
+"installs": 1084478,
+"path": ""
+},
+{
+"name": "code-review",
+"source": "mattpocock/skills",
+"installs": 1052657,
+"path": ""
+},
+{
+"name": "web-design-guidelines",
+"source": "vercel-labs/agent-skills",
+"installs": 1028327,
+"path": ""
+},
+{
+"name": "vercel-react-best-practices",
+"source": "vercel-labs/agent-skills",
+"installs": 1023579,
+"path": ""
+},
+{
+"name": "hyperframes-animation",
+"source": "heygen-com/hyperframes",
+"installs": 1006257,
+"path": ""
+},
+{
+"name": "implement",
+"source": "mattpocock/skills",
+"installs": 1011038,
+"path": ""
+},
+{
+"name": "ask-matt",
+"source": "mattpocock/skills",
+"installs": 982220,
+"path": ""
+},
+{
+"name": "to-spec",
+"source": "mattpocock/skills",
+"installs": 962818,
+"path": ""
+},
+{
+"name": "microsoft-foundry",
+"source": "microsoft/azure-skills",
+"installs": 956542,
+"path": ""
+},
+{
+"name": "to-tickets",
+"source": "mattpocock/skills",
+"installs": 956499,
+"path": ""
+},
+{
+"name": "wayfinder",
+"source": "mattpocock/skills",
+"installs": 951676,
+"path": ""
+},
+{
+"name": "azure-diagnostics",
+"source": "microsoft/azure-skills",
+"installs": 947009,
+"path": ""
+},
+{
+"name": "azure-prepare",
+"source": "microsoft/azure-skills",
+"installs": 946069,
+"path": ""
+},
+{
+"name": "research",
+"source": "mattpocock/skills",
+"installs": 950106,
+"path": ""
+},
+{
+"name": "azure-ai",
+"source": "microsoft/azure-skills",
+"installs": 945477,
+"path": ""
+},
+{
+"name": "azure-deploy",
+"source": "microsoft/azure-skills",
+"installs": 945015,
+"path": ""
+},
+{
+"name": "azure-validate",
+"source": "microsoft/azure-skills",
+"installs": 944710,
+"path": ""
+},
+{
+"name": "azure-storage",
+"source": "microsoft/azure-skills",
+"installs": 943835,
+"path": ""
+},
+{
+"name": "azure-compliance",
+"source": "microsoft/azure-skills",
+"installs": 943447,
+"path": ""
+},
+{
+"name": "appinsights-instrumentation",
+"source": "microsoft/azure-skills",
+"installs": 943180,
+"path": ""
+},
+{
+"name": "azure-resource-lookup",
+"source": "microsoft/azure-skills",
+"installs": 943148,
+"path": ""
+},
+{
+"name": "entra-app-registration",
+"source": "microsoft/azure-skills",
+"installs": 943138,
+"path": ""
+},
+{
+"name": "azure-resource-visualizer",
+"source": "microsoft/azure-skills",
+"installs": 943095,
+"path": ""
+},
+{
+"name": "azure-kusto",
+"source": "microsoft/azure-skills",
+"installs": 942775,
+"path": ""
+},
+{
+"name": "azure-aigateway",
+"source": "microsoft/azure-skills",
+"installs": 942379,
+"path": ""
+},
+{
+"name": "hyperframes-core",
+"source": "heygen-com/hyperframes",
+"installs": 931918,
+"path": ""
+},
+{
+"name": "design-taste-frontend",
+"source": "leonxlnx/taste-skill",
+"installs": 938363,
+"path": ""
+},
+{
+"name": "azure-messaging",
+"source": "microsoft/azure-skills",
+"installs": 934034,
+"path": ""
+},
+{
+"name": "hyperframes-creative",
+"source": "heygen-com/hyperframes",
+"installs": 917967,
+"path": ""
+},
+{
+"name": "azure-compute",
+"source": "microsoft/azure-skills",
+"installs": 898870,
+"path": ""
+},
+{
+"name": "azure-cloud-migrate",
+"source": "microsoft/azure-skills",
+"installs": 891630,
+"path": ""
+},
+{
+"name": "azure-quotas",
+"source": "microsoft/azure-skills",
+"installs": 847414,
+"path": ""
+},
+{
+"name": "azure-upgrade",
+"source": "microsoft/azure-skills",
+"installs": 840551,
+"path": ""
+},
+{
+"name": "azure-enterprise-infra-planner",
+"source": "microsoft/azure-skills",
+"installs": 817213,
+"path": ""
+},
+{
+"name": "azure-kubernetes",
+"source": "microsoft/azure-skills",
+"installs": 811587,
+"path": ""
+},
+{
+"name": "remotion-to-hyperframes",
+"source": "heygen-com/hyperframes",
+"installs": 806523,
+"path": ""
+},
+{
+"name": "hyperframes-keyframes",
+"source": "heygen-com/hyperframes",
+"installs": 755639,
+"path": ""
+},
+{
+"name": "wizard",
+"source": "mattpocock/skills",
+"installs": 760348,
+"path": ""
+},
+{
+"name": "airunway-aks-setup",
+"source": "microsoft/azure-skills",
+"installs": 736711,
+"path": ""
+},
+{
+"name": "entra-agent-id",
+"source": "microsoft/azure-skills",
+"installs": 712820,
+"path": ""
+}
+]
+}

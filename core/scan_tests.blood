@@ -1,0 +1,57 @@
+namespace perigee.core
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+test "finds repositories and folders with skills, and nothing inside them" {
+    provide { std.sys.MemFs } {
+        put("/code/work/shop/.git/HEAD", "x")?
+        put("/code/work/shop/packages/inner/.git/HEAD", "x")?
+        put("/code/notes/.claude/skills/tidy/SKILL.md", "x")?
+        put("/code/node_modules/lib/.git/HEAD", "x")?
+        put("/code/plain/readme.md", "x")?
+        let got = find_projects("/code")
+        assert got.len() == 2
+        assert got[0] == "/code/notes"
+        assert got[1] == "/code/work/shop"
+    }
+}
+
+test "says who can see each skill" {
+    provide { std.sys.MemFs } {
+        put("/p/.agents/skills/both/SKILL.md", "x")?
+        put("/p/.claude/skills/both/SKILL.md", "x")?
+        put("/p/.agents/skills/hidden/SKILL.md", "x")?
+        put("/p/.agents/skills/not-a-skill/readme.md", "x")?
+        put("/p/skills-lock.json", r#"{"version":1,"skills":{"both":{"source":"a/b","skillPath":"skills/both/SKILL.md","computedHash":"h1"},"gone":{"source":"a/b"}}}"#)?
+        let p = read_project("/p")
+        assert p.name == "p"
+        assert p.skills.len() == 3
+        assert p.skills[0].name == "both"
+        assert !p.skills[0].hidden_from_claude()
+        assert p.skills[0].origin.hash == "h1"
+        assert p.skills[1].name == "gone"
+        assert p.skills[1].missing()
+        assert p.skills[2].name == "hidden"
+        assert p.skills[2].hidden_from_claude()
+        assert !p.skills[2].origin.listed
+    }
+}
+
+test "a damaged lock file doesn't hide the skills on disk" {
+    provide { std.sys.MemFs } {
+        put("/p/.agents/skills/a/SKILL.md", "x")?
+        put("/p/skills-lock.json", "{ broken")?
+        assert read_project("/p").skills.len() == 1
+    }
+}
+
+test "looks inside a folder that has skills but isn't a repository" {
+    provide { std.sys.MemFs } {
+        for p in ["/code/.claude/skills", "/code/team/.agents/skills/own", "/code/team/shop/.git", "/code/idle/.claude/skills"] { std.sys.Fs.make_dir_all(p)? }
+        assert find_projects("/code") == ["/code/team", "/code/team/shop"]
+        assert find_projects("/code/team/shop") == ["/code/team/shop"]
+    }
+}

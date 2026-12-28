@@ -1,0 +1,71 @@
+namespace perigee.core
+
+test "names a file the way Git does" {
+    // `printf 'hello\n' | git hash-object --stdin`
+    assert blob_sha(std.bytes.of_str("hello\n")) == "ce013625030ba8dba906f756967f9e9ca394464a"
+    assert blob_sha(std.bytes.of_str("")) == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+}
+
+test "only plain GitHub sources are used" {
+    assert github_repo("vercel-labs/skills") == .Some(("vercel-labs", "skills"))
+    for bad in ["docs.stripe.com", "a/b/c", "../x", "-u/x", "a/..", "a/b;rm", "ext::sh/x", ""] {
+        assert github_repo(bad).is_none()
+    }
+}
+
+test "a skill's folder can't leave its repository" {
+    assert skill_folder("skills/tidy/SKILL.md") == .Some("skills/tidy")
+    assert skill_folder("SKILL.md") == .Some("")
+    for bad in ["../SKILL.md", "a/../../SKILL.md", "/etc/SKILL.md", "a//SKILL.md", "a/README.md", ""] {
+        assert skill_folder(bad).is_none()
+    }
+}
+
+test "reads Git's listing, without the files that are never installed" {
+    let text = "100644 blob aa\tskills/x/SKILL.md\0100644 blob bb\tskills/x/metadata.json\0100644 blob cc\tskills/xy/SKILL.md\0"
+    let got = parse_tree(text, "skills/x")
+    assert got.len() == 1
+    assert got[0] == FileMark { path: "SKILL.md", sha: "aa" }
+}
+
+test "a changed, added or missing file means a different skill" {
+    let a: Vec<FileMark> = [FileMark { path: "SKILL.md", sha: "1" }, FileMark { path: "b.md", sha: "2" }]
+    assert same_files(a, a.clone())
+    assert !same_files(a, [FileMark { path: "SKILL.md", sha: "1" }, FileMark { path: "b.md", sha: "3" }])
+    assert !same_files(a, [FileMark { path: "SKILL.md", sha: "1" }])
+}
+
+test "local files match what Git would list" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s/docs")?
+        std.sys.write_text("/s/SKILL.md", "hello\n")?
+        std.sys.write_text("/s/docs/a.md", "")?
+        std.sys.write_text("/s/metadata.json", "{}")?
+        let .Some(got) = local_files("/s") else { assert false; return }
+        assert got.len() == 2
+        assert got[0] == FileMark { path: "SKILL.md", sha: "ce013625030ba8dba906f756967f9e9ca394464a" }
+        assert got[1].path == "docs/a.md"
+        assert local_files("/nope").is_none()
+    }
+}
+
+test "a pinned version is read from the lock file, and strange ones are refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/skills-lock.json", r#"{"skills":{"a":{"source":"o/r","ref":"ba80ee48fc319735151c3ad6d9bb9a8180c9f09e"}}}"#)?
+        let got = read_lock("/p/skills-lock.json")
+        assert got[0].1.pinned == "ba80ee48fc319735151c3ad6d9bb9a8180c9f09e"
+    }
+    assert usable_pin("release/v2.1")
+    for bad in ["--upload-pack=x", "a..b", "a b", "/x", "x/", "+x:refs/y"] { assert !usable_pin(bad) }
+}
+
+priv fn f(path: str) -> FileMark { FileMark { path: path.clone(), sha: "1" } }
+
+test "follows a skill to its new folder only when there's one" {
+    assert moved_to([f("skills/tidy/SKILL.md"), f("skills/untidy/SKILL.md")], "tidy") == .Some("skills/tidy")
+    assert moved_to([f("a/tidy/SKILL.md"), f("b/tidy/SKILL.md")], "tidy").is_none()
+    assert moved_to([f("a/other/SKILL.md")], "tidy").is_none()
+    assert best_folder([f("plugins/x/skills/tidy/SKILL.md"), f("skills/tidy/SKILL.md")], "tidy") == .Some("skills/tidy")
+    assert best_folder([f("a/other/SKILL.md")], "tidy").is_none()
+}

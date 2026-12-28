@@ -1,0 +1,35 @@
+/// Uses the app the way a person would, from a script, for testing it end to end.
+///
+/// Steps are separated by `;`: `click X Y`, `type TEXT`, `cmd K`, `key CODE`, `wait MS`, `quit`,
+/// `shot FILE`, and `say`, which prints what the window is showing.
+/// Each waits for the app to finish what it's doing, unless it starts with `!`.
+/// A first step of `size W H` opens the window that big.
+namespace perigee.app
+
+pub fn press(sh: ui.Window, step: str) -> bool needs { ui.WindowHost } {
+    let words = step.trim().split(" ")
+    match words[0] {
+        "click" if words.len() == 3 => {
+            let x = (std.num.parse_i64(words[1]) ?? 0).to_i32() * 16
+            let y = (std.num.parse_i64(words[2]) ?? 0).to_i32() * 16
+            sh.post_event(ui.engine.EV_MOVE, 0u32, x, y) && sh.post_event(ui.engine.EV_DOWN, 0u32, x, y) && sh.post_event(ui.engine.EV_UP, 0u32, x, y)
+        }
+        "type" => {
+            let text = step.trim()
+            for i in 5..text.len() { if !sh.post_event(ui.engine.EV_TEXT, 0u32, 0, text.byte(i).to_i32()) { return false } }
+            true
+        }
+        "cmd" if words.len() == 2 => sh.post_event(ui.engine.EV_KEY, 1u32, words[1].byte(0).to_i32(), 0)
+        "key" if words.len() == 2 => sh.post_event(ui.engine.EV_KEY, 0u32, (std.num.parse_i64(words[1]) ?? 0).to_i32(), 0)
+        _ => false
+    }
+}
+
+pub fn Model.summary(m: Model) -> str {
+    let tab: str = match m.tab { .All => "all", .Global => "global", .Updates => "updates", .Discover => "discover", .Settings => "settings", .One(p) => m.places[p].name.clone() }
+    let shown: u64 = 0
+    for r in m.rows { if m.shows(r) { shown += 1 } }
+    let note = if m.notice is .Some(n) { n.text.clone() } else { "" }
+    let open = if m.offer.is_some() { "offer" } else if m.ask.is_some() { "ask" } else if m.first_run { "first run" } else { "none" }
+    "tab=$tab find=\"${m.find}\" rows=$shown query=\"${m.query}\" hits=${m.hits.len()} hit=${m.hit} refreshing=${m.refreshing} picked=${m.picked} projects=${m.places.len() - 1} old=${m.old_copies()} dialog=$open doing=\"${m.doing()}\" notice=\"$note\" light=${m.is_light()}"
+}

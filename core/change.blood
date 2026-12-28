@@ -1,0 +1,143 @@
+/// Changing files so that every change can be taken back.
+///
+/// Nothing is deleted: what's replaced is moved into a trash folder first, and lock files are
+/// remembered as they were. Undoing walks the steps backwards, and so does a change that fails
+/// partway.
+namespace perigee.core
+
+@derive(Eq, Show)
+pub enum Step {
+    Moved { from: str, to: str }
+    Made { path: str }
+    /// `after` is what was written. `.None` when another tool wrote it.
+    Wrote { path: str, before: Option<str>, after: Option<str> }
+}
+
+@derive(Eq, Show)
+pub struct Change { steps: Vec<Step> = [] }
+
+@derive(Eq, Show)
+pub enum Problem {
+    /// Git isn't on this computer. Everything that downloads a skill needs it.
+    NoGit
+    /// The repository couldn't be reached, or doesn't exist.
+    Unreachable { source: str }
+    /// The repository has no such skill.
+    NoSuchSkill { name: str }
+    /// A name or source that isn't safe to use.
+    Refused { what: str }
+    /// A lock file that can't be read. It's left alone.
+    BadLock { path: str }
+    /// A file couldn't be read or written.
+    Files { path: str }
+}
+
+pub fn Problem.message(p: Problem) -> str {
+    match p {
+        .NoGit => "Install Git, then try again."
+        .Unreachable { source } => "Couldn't reach $source. Check your connection, then try again."
+        .NoSuchSkill { name } => "$name isn't in that repository any more."
+        .Refused { what } => "\"$what\" isn't a name Perigee can use safely."
+        .BadLock { path } => "$path is damaged. Fix or delete it, then try again."
+        .Files { path } => "Couldn't change $path. Check that you're allowed to, then try again."
+    }
+}
+
+/// What sits at `path` itself, without following a link.
+pub fn kind_at(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let leaf = std.path.file_name(path) ?? ""
+    for e in std.sys.Fs.list(std.path.parent(path) ?? "/") ?? [] { if e.name == leaf { return .Some(e.kind) } }
+    .None
+}
+
+priv fn files<T>(path: str, move r: Result<T, std.sys.IoError>) -> T fails { Problem } {
+    match move r { .Ok(v) => v, .Err(_) => fail .Files { path: path.clone() } }
+}
+
+pub fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { Problem } {
+    files(to, try std.sys.Fs.make_dir_all(to))?
+    for e in files(from, try std.sys.Fs.list(from))? {
+        let a = std.path.join(from, e.name)
+        let b = std.path.join(to, e.name)
+        match e.kind {
+            .Dir => copy_tree(a, b)?
+            .File => { let _ = files(b, try std.sys.Fs.copy_file_with(a, b, std.sys.CopyOptions {}))? }
+            // A link inside a skill could point anywhere on the computer.
+            .Symlink | .Other => {}
+        }
+    }
+}
+
+/// Moves a file, folder or link. Copies when the two ends are on different disks.
+priv fn move_path(from: str, to: str) needs { std.sys.Fs } fails { Problem } {
+    files(to, try std.sys.Fs.make_dir_all(std.path.parent(to) ?? "/"))?
+    if (try std.sys.Fs.rename(from, to)).is_ok() { return }
+    match kind_at(from) {
+        .Some(.Symlink) => {
+            let target = files(from, try std.sys.Fs.read_link(from))?
+            files(to, try std.sys.Fs.symlink(target, to))?
+            files(from, try std.sys.Fs.remove(from))?
+        }
+        .Some(.Dir) => { copy_tree(from, to)?; files(from, try std.sys.Fs.remove_tree(from))? }
+        _ => fail .Files { path: from.clone() }
+    }
+}
+
+/// Moves whatever is at `path` out of the way. Nothing there is fine.
+pub fn Change.set_aside(mut c: Change, path: str, trash: str) needs { std.sys.Fs } fails { Problem } {
+    if kind_at(path).is_none() { return }
+    let to = std.path.join(trash, "${c.steps.len()}-${std.path.file_name(path) ?? "item"}")
+    move_path(path, to)?
+    c.steps.push(.Moved { from: path.clone(), to: move to })
+}
+
+/// Copies `from` to `path`, which must be free.
+pub fn Change.place_copy(mut c: Change, from: str, path: str) needs { std.sys.Fs } fails { Problem } {
+    c.steps.push(.Made { path: path.clone() })
+    copy_tree(from, path)?
+}
+
+/// Points `path` at the shared copy, the way the `skills` tool does. Where links aren't allowed,
+/// as on many Windows computers, it's a copy instead.
+pub fn Change.place_link(mut c: Change, shared: str, relative: str, path: str) needs { std.sys.Fs } fails { Problem } {
+    files(path, try std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/"))?
+    c.steps.push(.Made { path: path.clone() })
+    if (try std.sys.Fs.symlink(relative, path)).is_ok() && (std.sys.Fs.exists(std.path.join(path, "SKILL.md")) ?? false) { return }
+    if kind_at(path).is_some() { files(path, try std.sys.Fs.remove(path))? }
+    copy_tree(shared, path)?
+}
+
+pub fn Change.write(mut c: Change, path: str, text: str) needs { std.sys.Fs } fails { Problem } {
+    let there = std.sys.Fs.exists(path) ?? false
+    let before: Option<str> = if there { .Some(try { std.sys.Fs.read_text(path)? } catch { _ => fail .BadLock { path: path.clone() } }) } else { .None }
+    c.steps.push(.Wrote { path: path.clone(), before, after: .Some(text.clone()) })
+    files(path, try std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/"))?
+    files(path, try std.sys.write_text(path, text))?
+}
+
+/// Puts everything back. Carries on past a step that fails, so as much as possible is restored,
+/// and says whether all of it was.
+pub fn undo(move c: Change) -> bool needs { std.sys.Fs } {
+    let clean = true
+    while !c.steps.is_empty() {
+        let .Some(step) = (try c.steps.pop()).ok() else { break }
+        let ok = match step {
+            .Moved { from, to } => (try move_path(to, from)).is_ok()
+            .Made { path } => match kind_at(path) {
+                .Some(.Dir) => (try std.sys.Fs.remove_tree(path)).is_ok()
+                .Some(_) => (try std.sys.Fs.remove(path)).is_ok()
+                .None => true
+            }
+            .Wrote { path, before, after } => {
+                // Something else has written to it since. Its work matters more than the undo.
+                let ours = match after { .Some(text) => (std.sys.Fs.read_text(path) ?? "") == text, .None => true }
+                if !ours { false } else { match before {
+                    .Some(text) => (try std.sys.write_text(path, text)).is_ok()
+                    .None => (try std.sys.Fs.remove(path)).is_ok()
+                } }
+            }
+        }
+        if !ok { clean = false }
+    }
+    clean
+}

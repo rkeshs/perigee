@@ -1,0 +1,24 @@
+/// Reading the lock files the `skills` tool writes.
+namespace perigee.core
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(.Str { value }) => value.clone(), _ => "" }
+}
+
+/// The skills a lock file names. A file that's missing or damaged names none.
+pub fn read_lock(path: str) -> Vec<(str, Origin)> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    if text.is_empty() { return [] }
+    let doc = std.json.decode<std.json.Value>(text) ?? .Null
+    let out: Vec<(str, Origin)> = []
+    if doc.get_view("skills") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            let v = values.get(i)
+            // The home folder's file says `skillFolderHash`, a project's says `computedHash`.
+            let folder = text_at(v, "skillFolderHash")
+            let hash = if folder.is_empty() { text_at(v, "computedHash") } else { folder }
+            out.push((keys.get(i).clone(), Origin { listed: true, source: text_at(v, "source"), path: text_at(v, "skillPath"), hash, pinned: text_at(v, "ref") }))
+        }
+    }
+    out
+}

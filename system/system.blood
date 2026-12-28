@@ -1,0 +1,13 @@
+namespace perigee.system
+
+pub extern service Sys {
+    fn set_icon(path: [u8]) -> i32 = "perigee_set_icon"
+    fn dark_mode() -> i32 = "perigee_dark_mode"
+}
+
+/// Shows the picture at `path` in the Mac's Dock while the app runs. Says whether it worked.
+/// Only call this from the main thread.
+pub fn set_icon(path: str) -> bool needs { Sys } { Sys.set_icon(std.bytes.of_str(path)) == 1 }
+
+/// Whether the system is in dark mode. `.None` where there's no way to ask, as on Linux.
+pub fn dark_mode() -> Option<bool> needs { Sys } { match Sys.dark_mode() { 1 => .Some(true), 0 => .Some(false), _ => .None } }

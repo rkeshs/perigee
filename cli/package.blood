@@ -1,0 +1,7 @@
+/// `perigee`: prints what the app would show, for testing the core without a window.
+Package {
+    name: "perigee.cli"
+    version: "0.1.0"
+    entry: "perigee.cli.main"
+    deps: [Dep { name: "perigee.core", caps: [.Fs, .Process, .Env] }]
+}

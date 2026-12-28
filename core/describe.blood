@@ -1,0 +1,41 @@
+/// What a skill says about itself.
+namespace perigee.core
+
+/// The `description` at the top of a `SKILL.md`, on one line. Handles a quoted value and one
+/// folded over several lines.
+pub fn description_of(text: str) -> str {
+    let lines = text.lines()
+    if lines.is_empty() || lines[0].trim() != "---" { return "" }
+    let out = ""
+    let inside = false
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        if line.trim() == "---" { break }
+        let indented = line.starts_with(" ") || line.starts_with("\t")
+        if inside {
+            if !indented && !line.trim().is_empty() { break }
+            if !out.is_empty() && !line.trim().is_empty() { out.push(" ") }
+            out.push(line.trim())
+        } else if line.starts_with("description:") {
+            inside = true
+            let first = line[12..line.len()].trim()
+            if !(first == ">" || first == ">-" || first == "|" || first == "|-") { out.push(first) }
+        }
+    }
+    let n = out.len()
+    if n >= 2 && ((out.starts_with("\"") && out.ends_with("\"")) || (out.starts_with("'") && out.ends_with("'"))) { return out[1..n - 1].clone() }
+    out
+}
+
+pub fn describe(p: Place, s: Skill) -> str needs { std.sys.Fs } {
+    if !s.on_disk() { return "" }
+    let base = std.path.join(p.path, if s.shared { SHARED_DIR } else { CLAUDE_DIR })
+    description_of(std.sys.Fs.read_text(std.path.join(std.path.join(base, s.name), "SKILL.md")) ?? "")
+}
+
+test "reads plain, quoted and folded descriptions" {
+    assert description_of("---\nname: a\ndescription: Tidies code.\nlicense: MIT\n---\n# A") == "Tidies code."
+    assert description_of("---\ndescription: \"Says: hi\"\n---\n") == "Says: hi"
+    assert description_of("---\ndescription: >-\n  One\n  two.\nname: a\n---\n") == "One two."
+    assert description_of("# No header") == ""
+}

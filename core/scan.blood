@@ -1,0 +1,126 @@
+/// Finding projects and the skills inside them.
+namespace perigee.core
+
+/// The folder most agents read, and the one only Claude Code reads.
+pub const SHARED_DIR: str = ".agents/skills"
+pub const CLAUDE_DIR: str = ".claude/skills"
+
+/// One skill in one place: the user's home folder or a project.
+@derive(Eq, Show)
+pub struct Skill {
+    name: str
+    /// In the shared folder.
+    shared: bool = false
+    /// In Claude Code's own folder.
+    claude: bool = false
+    /// Where the lock file says it came from. Empty for a skill someone wrote here.
+    origin: Origin = Origin {}
+}
+
+@derive(Eq, Show)
+pub struct Origin {
+    /// Named in the lock file.
+    listed: bool = false
+    /// Such as `vercel-labs/skills`.
+    source: str = ""
+    /// The skill's `SKILL.md` inside that repository.
+    path: str = ""
+    /// What the lock file recorded at install time.
+    hash: str = ""
+    /// The version someone chose to stay on: a commit, tag or branch. Empty follows the newest.
+    pinned: str = ""
+}
+
+@derive(Eq, Show)
+pub struct Place {
+    name: str
+    path: str
+    skills: Vec<Skill>
+}
+
+pub fn Skill.on_disk(s: Skill) -> bool { s.shared || s.claude }
+
+/// Listed by the project, but not on this computer.
+pub fn Skill.missing(s: Skill) -> bool { s.origin.listed && !s.on_disk() }
+
+/// Other agents have it, and Claude Code doesn't.
+pub fn Skill.hidden_from_claude(s: Skill) -> bool { s.shared && !s.claude }
+
+/// Folders that never hold a project of the user's own, and can be huge.
+priv fn skipped(name: str) -> bool {
+    name.starts_with(".") || name == "node_modules" || name == "target" || name == "__pycache__" || name == "vendor"
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// A folder with a Git repository or skills of its own.
+pub fn is_project(dir: str) -> bool needs { std.sys.Fs } {
+    there(std.path.join(dir, ".git")) || there(std.path.join(dir, "skills-lock.json"))
+        || holds_skills(std.path.join(dir, SHARED_DIR)) || holds_skills(std.path.join(dir, CLAUDE_DIR))
+}
+
+/// Tools leave empty skill folders behind, and those don't make a project.
+priv fn holds_skills(dir: str) -> bool needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) ?? [] { if !e.name.starts_with(".") { return true } }
+    false
+}
+
+/// Every project under `root`, sorted. A project's own subfolders aren't searched, and folders
+/// that can't be read are passed over.
+pub fn find_projects(root: str, max_depth: u64 = 5) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    // Someone may choose a single project rather than a folder of them.
+    if is_project(root) { found.push(root.clone()) }
+    if there(std.path.join(root, ".git")) { return found }
+    let todo: Vec<(str, u64)> = [(root.clone(), 0)]
+    while !todo.is_empty() {
+        let (dir, depth) = todo.pop() ?? (root.clone(), max_depth)
+        let entries = std.sys.Fs.list(dir) ?? []
+        for e in entries {
+            // Links are passed over, so a loop of them can't trap the search.
+            if e.kind != .Dir || skipped(e.name) { continue }
+            let path = std.path.join(dir, e.name)
+            if is_project(path) { found.push(path.clone()) }
+            // A folder of projects can have skills of its own, so only a repository ends the search.
+            if depth + 1 < max_depth && !there(std.path.join(path, ".git")) { todo.push((move path, depth + 1)) }
+        }
+    }
+    found.sort()
+    found
+}
+
+/// The names in `dir` that hold a `SKILL.md`. A linked skill counts.
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        if e.name.starts_with(".") { continue }
+        if there(std.path.join(std.path.join(dir, e.name), "SKILL.md")) { out.push(e.name.clone()) }
+    }
+    out
+}
+
+priv fn slot(mut skills: Vec<Skill>, name: str) -> u64 {
+    for i in 0..skills.len() { if skills[i].name == name { return i } }
+    skills.push(Skill { name: name.clone() })
+    skills.len() - 1
+}
+
+/// Everything in one place. `lock` is the lock file's path.
+pub fn read_place(name: str, path: str, lock: str) -> Place needs { std.sys.Fs } {
+    let skills: Vec<Skill> = []
+    for n in names_in(std.path.join(path, SHARED_DIR)) { let i = slot(mut skills, n); skills[i].shared = true }
+    for n in names_in(std.path.join(path, CLAUDE_DIR)) { let i = slot(mut skills, n); skills[i].claude = true }
+    for (n, origin) in move read_lock(lock) { let i = slot(mut skills, n); skills[i].origin = move origin }
+    skills.sort_by({ (a: Skill, b: Skill) -> Ordering => a.name.cmp(b.name) })
+    Place { name: name.clone(), path: path.clone(), skills }
+}
+
+pub fn read_project(path: str) -> Place needs { std.sys.Fs } {
+    read_place(std.path.file_name(path) ?? path.clone(), path, std.path.join(path, "skills-lock.json"))
+}
+
+/// The skills every project can use.
+pub fn read_global(home: str) -> Place needs { std.sys.Fs } {
+    read_place("Global", home, std.path.join(home, ".agents/.skill-lock.json"))
+}

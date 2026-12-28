@@ -1,0 +1,308 @@
+/// Reading a skill's files inside the app.
+namespace perigee.app
+
+/// A piece of a Markdown file.
+@derive(Eq, Show)
+pub enum Block {
+    Head { level: u64, text: str }
+    Para(str)
+    Item { depth: u64, mark: str, text: str }
+    Quote(str)
+    /// Code, tables and the settings at the top of a file: anything whose spacing matters.
+    Code(str)
+    Rule
+}
+
+@derive(Copy, Eq) pub enum Sort { Empty, Words, Code, Picture, Unknown, TooBig }
+
+/// The open file, ready to draw.
+pub struct Page {
+    sort: Sort = .Empty
+    blocks: Vec<Block> = []
+    /// The text as it is, in stretches of lines so a long file draws quickly.
+    source: Vec<str> = []
+    image: ui.ImageId = ui.ImageId.none()
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// Whether only the start is shown.
+    cut: bool = false
+}
+
+const MOST_TEXT: u64 = 300_000
+const MOST_BYTES: u64 = 30_000_000
+
+pub fn is_markdown(name: str) -> bool { let n = std.text.lower(name); n.ends_with(".md") || n.ends_with(".mdx") || n.ends_with(".markdown") }
+
+/// "a .woff2 file", or "this kind of file" when the name doesn't say.
+pub fn kind_of(name: str) -> str {
+    let last = std.path.file_name(name) ?? name.clone()
+    let parts = last.split(".")
+    if parts.len() < 2 { "this kind of file" } else { ".${parts[parts.len() - 1]} files" }
+}
+
+/// The text in a file, or `.None` when it isn't text.
+pub fn text_of(bytes: [u8]) -> Option<str> {
+    for b in bytes { if b == 0 { return .None } }
+    let text = try { std.bytes.to_str(bytes)? } catch { _ => return .None }
+    .Some(text.replace("\r\n", "\n").replace("\t", "    "))
+}
+
+pub fn stretches(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    let n: u64 = 0
+    for l in text.lines() {
+        if n > 0 { now.push("\n") }
+        now.push(l)
+        n += 1
+        if n == 30 { out.push(now.clone()); now = ""; n = 0 }
+    }
+    if n > 0 { out.push(now) }
+    out
+}
+
+/// A line without the marks for bold, code and links, which are for the reader's eyes only.
+pub fn plain_words(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let code = false
+    // Where the star that ends some italics is.
+    let closing: Option<u64> = .None
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        if b == '`' { code = !code; i += 1; continue }
+        if !code && b == '*' && i + 1 < n && text.byte(i + 1) == '*' { i += 2; continue }
+        if closing == .Some(i) { closing = .None; i += 1; continue }
+        if !code && b == '*' && closing.is_none() {
+            closing = italics_end(text, i)
+            if closing.is_some() { i += 1; continue }
+        }
+        if !code && b == '[' {
+            if link_at(text, i) is .Some((close, end)) {
+                for k in i + 1..close { if text.byte(k) != '`' { out.push_byte(text.byte(k)) } }
+                i = end
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    try { std.bytes.to_str(out.view_of())? } catch { _ => text.clone() }
+}
+
+/// Where italics that start at `at` end. A lone star, as in `*.ts` or `2 * 3`, starts none.
+priv fn italics_end(text: str, at: u64) -> Option<u64> {
+    let n = text.len()
+    if at + 1 >= n || text.byte(at + 1) == ' ' { return .None }
+    for k in at + 2..n {
+        if text.byte(k) != '*' || text.byte(k - 1) == ' ' { continue }
+        if k + 1 == n || !std.text.is_ascii_alnum(text.byte(k + 1)) { return .Some(k) }
+    }
+    .None
+}
+
+/// For `[words](address)` starting at `at`: where the words end, and where all of it does.
+priv fn link_at(text: str, at: u64) -> Option<(u64, u64)> {
+    let close = at + 1
+    while close < text.len() && text.byte(close) != ']' { close += 1 }
+    if close + 1 >= text.len() || text.byte(close + 1) != '(' { return .None }
+    let end = close + 2
+    while end < text.len() && text.byte(end) != ')' { end += 1 }
+    if end >= text.len() { return .None }
+    .Some((close, end + 1))
+}
+
+priv fn add_words(mut to: str, more: str) { if !to.is_empty() { to.push(" ") }; to.push(more) }
+
+/// The mark and the rest of a list item's first line.
+priv fn item_in(line: str) -> Option<(str, str)> {
+    for m in ["- ", "* ", "+ "] { if line.starts_with(m) { return .Some(("–", line[2..line.len()].trim().clone())) } }
+    let d: u64 = 0
+    while d < line.len() && line.byte(d) >= '0' && line.byte(d) <= '9' { d += 1 }
+    if d > 0 && d < 4 && line[d..line.len()].starts_with(". ") { return .Some((line[0..d + 1].clone(), line[d + 2..line.len()].trim().clone())) }
+    .None
+}
+
+pub fn blocks_of(text: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let lines = text.lines()
+    let i: u64 = 0
+    if !lines.is_empty() && lines[0].trim() == "---" {
+        let end: u64 = 1
+        while end < lines.len() && lines[end].trim() != "---" { end += 1 }
+        if end < lines.len() {
+            let top = ""
+            for k in 1..end { if k > 1 { top.push("\n") }; top.push(lines[k]) }
+            if !top.trim().is_empty() { out.push(.Code(top)) }
+            i = end + 1
+        }
+    }
+    // What's being gathered, until a line ends it.
+    let para = ""
+    let quote = ""
+    let item: Option<(u64, str)> = .None
+    let item_text = ""
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let t = line.trim().clone()
+        let indent = line.len() - line.trim_start().len()
+        let fence = t.starts_with("```") || t.starts_with("~~~")
+        let level: u64 = 0
+        while level < t.len() && t.byte(level) == '#' { level += 1 }
+        let head = level > 0 && level < 7 && level < t.len() && t.byte(level) == ' '
+        let rule = t == "---" || t == "***" || t == "___"
+        let mark = item_in(t)
+        let table = t.starts_with("|")
+        let quoted = t.starts_with(">")
+        let special = fence || head || rule || mark.is_some() || table || quoted || t.is_empty()
+        if special || (!quote.is_empty() && !quoted) {
+            if !para.is_empty() { out.push(.Para(plain_words(para))); para = "" }
+            if !quoted && !quote.is_empty() { out.push(.Quote(plain_words(quote))); quote = "" }
+            // A blank line doesn't end a list item whose text goes on underneath it, indented.
+            if item is .Some((depth, m)) { if !(t.is_empty()) || !item_text.is_empty() {
+                if !item_text.is_empty() { out.push(.Item { depth, mark: m.clone(), text: plain_words(item_text) }) }
+                item_text = ""
+                item = .None
+            } }
+        }
+        if fence {
+            let close = t[0..3].clone()
+            let code = ""
+            i += 1
+            let first = true
+            while i < lines.len() && !lines[i].trim().starts_with(close) {
+                if !first { code.push("\n") }
+                first = false
+                let l = lines[i].clone()
+                // Code inside a list keeps only the spacing that's its own.
+                let own = std.num.min(indent, l.len() - l.trim_start().len())
+                code.push(l[own..l.len()])
+                i += 1
+            }
+            out.push(.Code(code))
+        } else if head { out.push(.Head { level, text: plain_words(t[level + 1..t.len()].trim().clone()) }) }
+        else if rule { out.push(.Rule) }
+        else if table {
+            let rows = t.clone()
+            while i + 1 < lines.len() && lines[i + 1].trim().starts_with("|") { i += 1; rows.push("\n"); rows.push(lines[i].trim()) }
+            out.push(.Code(rows))
+        } else if quoted { add_words(mut quote, t[1..t.len()].trim()) }
+        else if mark is .Some((m, rest)) { item = .Some((std.num.min(indent / 2, 4), m.clone())); item_text = rest.clone() }
+        else if !t.is_empty() { if item.is_some() { add_words(mut item_text, t) } else { add_words(mut para, t) } }
+        i += 1
+    }
+    if !para.is_empty() { out.push(.Para(plain_words(para))) }
+    if !quote.is_empty() { out.push(.Quote(plain_words(quote))) }
+    if item is .Some((depth, m)) { if !item_text.is_empty() { out.push(.Item { depth, mark: m.clone(), text: plain_words(item_text) }) } }
+    out
+}
+
+/// Works out how to show a file's bytes. Pictures are left to the caller, which has the window.
+pub fn page_of(name: str, bytes: [u8]) -> Page {
+    if bytes.len() == 0 { return Page {} }
+    let .Some(all) = text_of(bytes) else { return Page { sort: .Unknown } }
+    let cut = all.len() > MOST_TEXT
+    let text = if cut { all[0..all.floor_char_boundary(MOST_TEXT)].clone() } else { all }
+    let md = is_markdown(name)
+    Page { sort: if md { .Words } else { .Code }, blocks: if md { blocks_of(text) } else { [] }, source: stretches(text), cut }
+}
+
+priv fn mono(mut v: ui.View<Msg>, l: Look) -> ui.StyleId { v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(l.t1) }) }
+
+pub fn reader(m: Model, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let p = s.page
+    let inside_of = std.path.parent(m.reading) ?? ""
+    let title = txt(mut v, 15.0, ui.FACE_SEMIBOLD, l.t1)
+    let quiet = txt(mut v, 13.0, ui.FACE_REGULAR, l.t3)
+    v.row("head", ui.Box { h: .Fixed(54.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+        icon_button(mut v, "back", s.icons.back, false, s, .CloseFile)
+        v.text("t", std.path.file_name(m.reading) ?? m.reading.clone(), title)
+        line(mut v, "p", if inside_of == "." || inside_of.is_empty() { m.picked.clone() } else { "${m.picked}/$inside_of" }, 17.0, quiet)
+        if p.sort == .Words { choices(mut v, "raw", s, ["Formatted", "Source"], if m.raw { 1 } else { 0 }, [Msg.Raw(false), Msg.Raw(true)]) }
+        button(mut v, "f", s.reveal, .Plain, s, .ShowFiles)
+    }
+    match p.sort {
+        .Empty => { middle(mut v, false, "This file is empty", "", "", s, .Tick); return }
+        .Unknown => { middle(mut v, false, "Perigee can't show ${kind_of(m.reading)}", "You can open it with another app.", s.reveal, s, .ShowFiles); return }
+        .TooBig => { middle(mut v, false, "This file is too big to show here", "You can open it with another app.", s.reveal, s, .ShowFiles); return }
+        _ => {}
+    }
+    // Named after the file, so each one opens at its top.
+    v.scroll("page-${m.picked}-${m.reading}-${m.raw}", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, top: 4.0, right: 24.0, bottom: 40.0 } }) { mut v =>
+        if p.sort == .Picture {
+            let most = std.num.max(v.vp().w - 232.0 - 341.0 - 50.0, 200.0)
+            let fit = std.num.min(1.0, most / p.w)
+            let st = v.style(ui.Style { bg: .Some(l.card), radius: 10.0, clip_children: true })
+            v.row("pic", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v => v.image("i", ui.Size { w: p.w * fit, h: p.h * fit }, p.image) }
+        } else if p.sort == .Words && !m.raw {
+            // Very long lines are hard to follow, so a wide window leaves the same margin on both sides.
+            v.col("wide", ui.Box { align: .Center }) { mut v => v.col("doc", ui.Box { max_w: 820.0 }) { mut v => for i in 0..p.blocks.len() { block(p.blocks[i], i, s, mut v) } } }
+        }
+        else {
+            let code = mono(mut v, l)
+            for i in 0..p.source.len() { v.text("s$i", p.source[i], code) }
+        }
+        if p.cut { gap(mut v, "cg", 16.0); v.text("cut", "This is only the start of a long file.", quiet) }
+    }
+}
+
+priv fn block(b: Block, i: u64, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let words = txt(mut v, 14.0, ui.FACE_REGULAR, l.t1)
+    v.col_at("b", i, ui.Box {}) { mut v =>
+        match b {
+            .Head { level, text } => {
+                let size: f32 = if level == 1 { 22.0 } else if level == 2 { 18.0 } else { 15.0 }
+                let st = txt(mut v, size, ui.FACE_SEMIBOLD, l.t1)
+                gap(mut v, "a", if i == 0 { 2.0 } else if level < 3 { 18.0 } else { 10.0 })
+                v.text("t", text, st)
+                gap(mut v, "b", 8.0)
+            }
+            .Para(text) => { v.text("t", text, words); gap(mut v, "b", 12.0) }
+            .Item { depth, mark, text } => {
+                let faint = txt(mut v, 14.0, ui.FACE_REGULAR, l.t3)
+                v.row("r", ui.Box { gap: 9.0, pad: ui.Insets { left: 4.0 + 20.0 * depth.to_f32(), top: 0.0, right: 0.0, bottom: 7.0 } }) { mut v => v.text("m", mark, faint); v.col("c", ui.Box {}) { mut v => v.text("t", text, words) } }
+            }
+            .Quote(text) => {
+                let bar = v.style(ui.Style { bg: .Some(l.tile_line) })
+                let faint = txt(mut v, 14.0, ui.FACE_REGULAR, l.t2)
+                v.row("r", ui.Box { gap: 12.0 }) { mut v => v.rect("b", ui.Box { w: .Fixed(3.0), h: .Fill, style: bar }); v.col("c", ui.Box {}) { mut v => v.text("t", text, faint) } }
+                gap(mut v, "b", 12.0)
+            }
+            .Code(text) => {
+                let st = card(mut v, s)
+                let code = mono(mut v, l)
+                v.col("c", ui.Box { style: st, pad: ui.Insets.xy(14.0, 11.0) }) { mut v => v.text("t", text, code) }
+                gap(mut v, "b", 14.0)
+            }
+            .Rule => { gap(mut v, "a", 6.0); hairline(mut v, "r", s); gap(mut v, "b", 16.0) }
+        }
+    }
+}
+
+test "splits a Markdown file into its pieces" {
+    let got = blocks_of("---\nname: a\n---\n# Title\nSome **bold** words\non two lines.\n\n- one `x`\n  more\n- two\n\n```sh\n  ls\n```\n> said\n\n| a | b |\n|---|---|\n1. first\n---\n")
+    assert got == [
+        Block.Code("name: a"), Block.Head { level: 1, text: "Title" }, Block.Para("Some bold words on two lines.")
+        Block.Item { depth: 0, mark: "–", text: "one x more" }, Block.Item { depth: 0, mark: "–", text: "two" }
+        Block.Code("  ls"), Block.Quote("said"), Block.Code("| a | b |\n|---|---|"), Block.Item { depth: 0, mark: "1.", text: "first" }, Block.Rule
+    ]
+}
+
+test "an unfinished code block or a lone bracket loses nothing" {
+    assert blocks_of("```\ncode") == [Block.Code("code")]
+    assert plain_words("see [the docs](https://x.y) and [this") == "see the docs and [this"
+    assert plain_words("an *important* word, *.ts and *.js, 2 * 3") == "an important word, *.ts and *.js, 2 * 3"
+    assert plain_words("use `src/**/*.ts` été") == "use src/**/*.ts été"
+}
+
+test "tells text from everything else" {
+    assert page_of("a.json", std.bytes.of_str("{}")).sort == .Code
+    assert page_of("SKILL.md", std.bytes.of_str("# Hi")).sort == .Words
+    assert page_of("a.txt", []).sort == .Empty
+    assert page_of("font.woff2", [119u8, 0u8, 200u8]).sort == .Unknown
+    assert page_of("x", [255u8, 254u8]).sort == .Unknown
+    assert kind_of("fonts/Inter.woff2") == ".woff2 files" && kind_of("LICENSE") == "this kind of file"
+}

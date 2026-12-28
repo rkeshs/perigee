@@ -1,0 +1,11 @@
+/// The few things only the operating system can do or say: the Dock icon, and light or dark.
+Package {
+    name: "perigee.system"
+    src: "."
+    ffi: Ffi {
+        symbols: ["perigee_*"]
+        macos: Link { c_sources: ["system_mac.m"], c_flags: ["-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["AppKit", "Foundation"] }
+        linux: Link { c_sources: ["system_other.c"] }
+        windows: Link { c_sources: ["system_other.c"], libs: ["advapi32"] }
+    }
+}

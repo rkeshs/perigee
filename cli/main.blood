@@ -1,0 +1,93 @@
+namespace perigee.cli
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { run()? }
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
+    let args = std.os.args()
+    if args.is_empty() || home.is_empty() {
+        std.sys.Stdio.eprintln("usage: perigee FOLDER [--updates]")
+        return 2
+    }
+    if args.len() >= 3 && args[0].starts_with("--") { return act(args, home)? }
+    let places: Vec<perigee.core.Place> = [perigee.core.read_global(home)]
+    let paths = perigee.core.find_projects(args[0])
+    for p in paths { places.push(perigee.core.read_project(p)) }
+    let out = "${paths.len()} projects\n"
+    let copies: u64 = 0
+    let missing: u64 = 0
+    let hidden: u64 = 0
+    for p in places {
+        let here: u64 = 0
+        let m: u64 = 0
+        let h: u64 = 0
+        for s in p.skills {
+            if s.on_disk() { here += 1 }
+            if s.missing() { m += 1 }
+            if s.hidden_from_claude() { h += 1 }
+        }
+        out.push("${p.name}: $here on disk, $m missing, $h Claude Code can't see\n")
+        copies += here; missing += m; hidden += h
+    }
+    out.push("total: $copies on disk, $missing missing, $hidden hidden\n")
+    if args.len() > 1 && args[1] == "--updates" {
+        let cache = std.path.join(std.sys.cache_dir() ?? std.sys.temp_dir(), "perigee/repos")
+        let same: u64 = 0
+        let old: u64 = 0
+        let unknown: u64 = 0
+        for f in perigee.core.check_updates(places, cache) {
+            match f.state {
+                .Current => same += 1
+                .Unknown => unknown += 1
+                .Outdated => { old += 1; out.push("  update: ${places[f.place].skills[f.skill].name} in ${places[f.place].name}\n") }
+            }
+        }
+        out.push("updates: $old, up to date: $same, couldn't tell: $unknown\n")
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+/// `--install PROJECT|global SOURCE NAME [PIN]`, `--remove PROJECT|global NAME`,
+/// `--update PROJECT|global NAME` and `--show-claude PROJECT|global NAME`. With `--undo` last,
+/// the change is taken straight back.
+priv fn act(args: Vec<str>, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    if args[0] == "--find" {
+        let hits = if perigee.core.repo_in(args[1]) is .Some(r) { perigee.core.skills_in(r, args[2]) } else { perigee.core.search(args[1]) }
+        let .Some(list) = hits else { std.sys.Stdio.eprintln("couldn't search"); return 1 }
+        for i in 0..std.num.min(list.len(), 4) { std.sys.Stdio.write_out("${list[i].name} ${list[i].source} ${list[i].installs}\n")? }
+        if !list.is_empty() { std.sys.Stdio.write_out("${perigee.core.about(list[0], args[2])}\n${perigee.core.avatar(list[0].source.split("/")[0], args[2]) ?? "no picture"}\n")? }
+        return 0
+    }
+    let global = args[1] == "global"
+    let place = if global { perigee.core.read_global(home) } else { perigee.core.read_project(args[1]) }
+    let targets: Vec<perigee.core.Target> = [place.target(global)]
+    let base = std.path.join(std.sys.cache_dir() ?? std.sys.temp_dir(), "perigee")
+    let dirs = perigee.core.Dirs { cache: std.path.join(base, "repos"), trash: std.path.join(base, "trash/${std.sys.Clock.wall().ns}") }
+    let takes_back = args[args.len() - 1] == "--undo"
+    let n = if takes_back { args.len() - 1 } else { args.len() }
+    let done: Result<perigee.core.Change, perigee.core.Problem> = match args[0] {
+        "--install" if n >= 4 => try perigee.core.install(targets, perigee.core.Wanted { source: args[2].clone(), name: args[3].clone(), pin: if n > 4 { args[4].clone() } else { "" } }, dirs)
+        "--remove" => try perigee.core.remove(targets, args[2], dirs)
+        "--show-claude" => try perigee.core.show_claude(targets, args[2])
+        "--update" => {
+            let w = perigee.core.Wanted { source: "", name: args[2].clone() }
+            for s in place.skills { if s.name == args[2] {
+                std.sys.Stdio.write_out("edited: ${match perigee.core.edited(targets[0], s) { .Some(true) => "yes", .Some(false) => "no", .None => "unknown" }}\n")?
+                w = perigee.core.Wanted { source: s.origin.source.clone(), name: s.name.clone(), hint: s.origin.path.clone(), pin: s.origin.pinned.clone() }
+            } }
+            try perigee.core.update(targets, w, dirs)
+        }
+        _ => .Err(.Refused { what: args[0].clone() })
+    }
+    match move done {
+        .Err(p) => { std.sys.Stdio.eprintln(p.message()); 1 }
+        .Ok(c) => {
+            std.sys.Stdio.write_out("ok, ${c.steps.len()} steps\n")?
+            if takes_back { std.sys.Stdio.write_out(if perigee.core.undo(move c) { "taken back\n" } else { "couldn't take all of it back\n" })? }
+            0
+        }
+    }
+}
