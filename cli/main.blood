@@ -61,6 +61,15 @@ priv fn act(args: Vec<str>, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, st
         if !list.is_empty() { std.sys.Stdio.write_out("${perigee.core.about(list[0], args[2])}\n${perigee.core.avatar(list[0].source.split("/")[0], args[2]) ?? "no picture"}\n")? }
         return 0
     }
+    // `--renew ZIP VERSION SHA SIZE APP` puts a downloaded Perigee in another one's place.
+    if args[0] == "--renew" && args.len() == 6 {
+        let release = perigee.core.Release { version: args[2].clone(), url: "x", sha: args[3].clone(), size: std.num.parse_u64(args[4]) ?? 0 }
+        let copy: perigee.core.Copy = if args[5].ends_with(".app") { .MacApp { path: args[5].clone() } } else { .AppImage { path: args[5].clone() } }
+        let (ready, why) = perigee.core.check_release(release, copy, std.path.parent(args[1]) ?? ".", args[1])
+        let trouble = if why.is_empty() { perigee.core.swap_in(ready, copy) } else { why }
+        std.sys.Stdio.write_out("${if trouble.is_empty() { "replaced" } else { trouble }}\n")?
+        return if trouble.is_empty() { 0 } else { 1 }
+    }
     let global = args[1] == "global"
     let place = if global { perigee.core.read_global(home) } else { perigee.core.read_project(args[1]) }
     let targets: Vec<perigee.core.Target> = [place.target(global)]

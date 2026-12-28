@@ -122,7 +122,7 @@ On Linux, Blood's window library needs [a few more packages](https://github.com/
 
 ## Your files and your privacy
 
-Perigee has no account and no tracking. It goes online for three things: searching skills.sh, downloading and checking skills on GitHub, and loading the pictures of the people who made them.
+Perigee has no account and no tracking. It goes online for four things: searching skills.sh, downloading and checking skills on GitHub, loading the pictures of the people who made them, and looking for a newer Perigee once a day.
 
 | What | Where |
 |---|---|

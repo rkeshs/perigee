@@ -60,6 +60,9 @@ pub enum Msg {
     /// Shows the open file, or the skill's folder, in the system's own file browser.
     ShowFiles
     GetGit
+    /// Replaces Perigee with the newer version, or opens its page when this copy can't be replaced.
+    Renew
+    AskNewer
     /// Opens one of the shown skill's files, by its place in the list.
     Read(u64)
     CloseFile
@@ -102,6 +105,9 @@ pub enum Todo {
     Fix { name: str }
     Undo
     GetGit
+    Renew(perigee.core.Release)
+    AskNewer
+    OpenReleases
     Stop
     Save
 }
@@ -181,6 +187,10 @@ pub struct Model {
     os_dark: bool = true
     /// Copies the last check couldn't reach.
     unchecked: u64 = 0
+    /// A newer Perigee than this one.
+    fresh: Option<perigee.core.Release> = .None
+    /// How asking for one went: `.None` while it's being asked.
+    asked: Option<bool> = .Some(true)
     /// Whether Git is on this computer, once that's been looked into.
     git: Option<bool> = .None
     /// The shown skill's files, and which skill and place they were read for.
@@ -743,7 +753,15 @@ pub fn Model.act(mut m: Model, move msg: Msg) {
             }
         }
         .GetGit => m.todo.push(.GetGit)
+        .Renew => {
+            let .Some(r) = m.fresh else { return }
+            // Never in the middle of changing someone's skills.
+            if r.url.is_empty() { m.todo.push(.OpenReleases) } else if m.free() { m.todo.push(.Renew(r.clone())) }
+        }
+        .AskNewer => { if m.asked.is_some() { m.asked = .None; m.todo.push(.AskNewer) } }
         .ShowFiles => { if m.shown_copy() is .Some((p, s)) { m.todo.push(.Reveal(std.path.join(perigee.core.skill_dir(m.places[p], m.places[p].skills[s]), if m.reading.is_empty() { "SKILL.md" } else { m.reading.clone() }))) } }
         .Tick => {}
     }
 }
+
+pub const RENEWING: str = "Updating Perigee"

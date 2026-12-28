@@ -65,10 +65,10 @@ pub fn has_git() -> bool needs { std.sys.Process } {
 
 const MAC_PATH: str = "/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-priv fn said(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+priv fn said(program: str, args: Vec<str>, longest: u64 = 20_000_000_000) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
-    std.sys.timeout(mut cmd, 5_000_000_000)
+    std.sys.timeout(mut cmd, longest)
     try { .Some(std.sys.Process.run(cmd)?.stdout) } catch { _ => .None }
 }
 

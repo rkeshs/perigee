@@ -1,0 +1,184 @@
+/// Perigee updating itself, from its own releases on GitHub.
+///
+/// A new version is downloaded, compared with the fingerprint GitHub gives for it and, where that's
+/// possible, started once to see that it runs here. Only then does it take the old one's place.
+namespace perigee.core
+
+/// Kept the same as in `app/package.blood`; `scripts/version.sh` changes both.
+pub const VERSION: str = "0.1.0"
+pub const RELEASES: str = "https://github.com/rkeshs/perigee/releases"
+const LATEST: str = "https://api.github.com/repos/rkeshs/perigee/releases/latest"
+
+@derive(Eq, Show)
+pub struct Release { version: str, url: str = "", sha: str = "", size: u64 = 0 }
+
+/// How this copy got here, which decides how it can be replaced.
+@derive(Eq, Show)
+pub enum Copy {
+    MacApp { path: str }
+    /// Put there by the Windows installer, which also replaces it.
+    Installed
+    AppImage { path: str }
+    /// Built from source, unzipped, or from a package manager. Whoever put it there replaces it.
+    ByHand
+}
+
+/// Works out how the running program was installed. `appimage` is what Linux says its file is.
+pub fn copy_of(me: str, appimage: str, os: std.os.Os, has_uninstaller: bool) -> Copy {
+    match os {
+        .MacOs => {
+            let tail = ".app/Contents/MacOS/perigee"
+            // From a disk image, or a hidden copy macOS makes of an app opened where it was downloaded.
+            if !me.ends_with(tail) || me.starts_with("/Volumes/") || me.contains("/AppTranslocation/") { return .ByHand }
+            .MacApp { path: me[0..me.len() - "/Contents/MacOS/perigee".len()].clone() }
+        }
+        .Windows => if has_uninstaller { .Installed } else { .ByHand }
+        _ => if appimage.starts_with("/") { .AppImage { path: appimage.clone() } } else { .ByHand }
+    }
+}
+
+/// The three numbers of a version like `0.2.0`, and nothing else: it ends up in file names.
+pub fn version_parts(v: str) -> Option<(u64, u64, u64)> {
+    let parts = v.split(".")
+    if parts.len() != 3 { return .None }
+    let n: Vec<u64> = []
+    for p in parts {
+        if p.is_empty() || p.len() > 5 { return .None }
+        for i in 0..p.len() { if p.byte(i) < '0' || p.byte(i) > '9' { return .None } }
+        n.push(std.num.parse_u64(p) ?? 0)
+    }
+    .Some((n[0], n[1], n[2]))
+}
+
+pub fn is_newer(a: str, than: str) -> bool {
+    let .Some((a1, a2, a3)) = version_parts(a) else { return false }
+    let .Some((b1, b2, b3)) = version_parts(than) else { return false }
+    if a1 != b1 { return a1 > b1 }
+    if a2 != b2 { return a2 > b2 }
+    a3 > b3
+}
+
+/// The file in a release that replaces this kind of copy.
+priv fn file_for(c: Copy, version: str) -> str {
+    match c {
+        .MacApp { .. } => "Perigee-$version-mac.zip"
+        .Installed => "Perigee-$version-windows-setup.exe"
+        .AppImage { .. } => "Perigee-$version-linux-x86_64.AppImage"
+        .ByHand => ""
+    }
+}
+
+/// Reads GitHub's answer. `.None` when there's nothing newer than `now`. A release without a file
+/// this copy can use, or without its fingerprint, comes back with no `url`: it can only be linked to.
+pub fn read_release(text: str, c: Copy, now: str) -> Option<Release> {
+    let doc = std.json.decode<std.json.Value>(text) ?? .Null
+    let tag = text_at(doc, "tag_name")
+    let version = if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag }
+    if !is_newer(version, now) { return .None }
+    let out = Release { version: version.clone() }
+    let want = file_for(c, version)
+    let .Some(.List { items }) = doc.get_view("assets") else { return .Some(out) }
+    for i in 0..items.len() {
+        let a = items.get(i)
+        if want.is_empty() || text_at(a, "name") != want { continue }
+        let url = text_at(a, "browser_download_url")
+        let digest = text_at(a, "digest")
+        let size: u64 = match a.get_view("size") { .Some(.Number { value }) => std.num.parse_u64(std.json.encode<std.json.Number>(value)) ?? 0, _ => 0 }
+        if !url.starts_with("$RELEASES/download/") || !digest.starts_with("sha256:") || digest.len() != 71 || size == 0 || size > BIGGEST { continue }
+        out.url = url
+        out.sha = digest[7..71].clone()
+        out.size = size
+    }
+    .Some(out)
+}
+
+const BIGGEST: u64 = 300_000_000
+
+/// Asks GitHub whether there's a newer Perigee. `.None` when it can't be asked.
+pub fn newest_release(c: Copy) -> Option<Option<Release>> needs { std.sys.Process } {
+    let .Some(text) = curl(["-H", "Accept: application/vnd.github+json", "--", LATEST]) else { return .None }
+    .Some(read_release(text, c, VERSION))
+}
+
+/// Downloads a release and gets it ready in `dir`. Returns what to install, or else why not.
+pub fn fetch_release(r: Release, c: Copy, dir: str) -> (str, str) needs { std.sys.Fs, std.sys.Process } {
+    let _ = try std.sys.Fs.remove_tree(dir)
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return ("", "There's no room to download it.") }
+    let file = std.path.join(dir, file_for(c, r.version))
+    if curl(["--max-time", "1200", "--speed-limit", "500", "--speed-time", "30", "--max-filesize", "$BIGGEST", "-o", file.clone(), "--", r.url.clone()], 1_260_000_000_000).is_none() { return ("", "The download didn't finish. Check your connection and try again.") }
+    check_release(r, c, dir, file)
+}
+
+/// The second half of `fetch_release`: everything that happens to the file once it's here.
+pub fn check_release(r: Release, c: Copy, dir: str, file: str) -> (str, str) needs { std.sys.Fs, std.sys.Process } {
+    let wrong = ("", "The download was damaged, so nothing was changed. Try again.")
+    let bytes = std.sys.Fs.read(file) ?? []
+    if bytes.len() != r.size || std.enc.hex_str(std.crypto.sha256(bytes.view_of())) != r.sha { let _ = try std.sys.Fs.remove(file); return wrong }
+    match c {
+        .MacApp { .. } => {
+            if said("/usr/bin/ditto", ["-xk", file.clone(), dir.clone()]).is_none() { return wrong }
+            let app = std.path.join(dir, "Perigee.app")
+            if said("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.clone()]).is_none() { return wrong }
+            if !runs(std.path.join(app, "Contents/MacOS/perigee"), r.version) { return ("", "The new version doesn't run on this Mac, so nothing was changed.") }
+            (app, "")
+        }
+        .AppImage { .. } => {
+            if said("/bin/chmod", ["755", file.clone()]).is_none() && said("/usr/bin/chmod", ["755", file.clone()]).is_none() { return wrong }
+            if !runs(file, r.version) { return ("", "The new version doesn't run on this computer, so nothing was changed.") }
+            (file.clone(), "")
+        }
+        .Installed => (file.clone(), "")
+        .ByHand => ("", "This copy can't replace itself.")
+    }
+}
+
+priv fn runs(program: str, version: str) -> bool needs { std.sys.Process } { (said(program, ["--version"]) ?? "").trim() == "Perigee $version" }
+
+/// Puts the new version where the old one is, and arranges for it to open once this one has closed.
+/// Returns why it couldn't, with the old one back in place, or nothing.
+pub fn swap_in(ready: str, c: Copy) -> str needs { std.sys.Fs, std.sys.Process } {
+    match c {
+        .MacApp { path } => {
+            let why = replace(ready, path)
+            if !why.is_empty() { return why }
+            if !later("/bin/sh", ["-c", "while kill -0 \"$$1\" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open \"$$2\"", "perigee", "${std.sys.Process.pid()}", path.clone()]) { return "It's updated. Open Perigee again to use it." }
+        }
+        .AppImage { path } => {
+            let why = replace(ready, path)
+            if !why.is_empty() { return why }
+            if !later("/bin/sh", ["-c", "while kill -0 \"$$1\" 2>/dev/null; do sleep 0.1; done; exec \"$$2\"", "perigee", "${std.sys.Process.pid()}", path.clone()]) { return "It's updated. Open Perigee again to use it." }
+        }
+        // The installer waits for this window to close, and opens the new version when it's done.
+        .Installed => if !later(ready, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"]) { return "Windows wouldn't start the installer." }
+        .ByHand => return "This copy can't replace itself."
+    }
+    ""
+}
+
+/// Swaps a file or folder for another. The old one is only deleted once the new one is in place.
+pub fn replace(new: str, old: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let aside = std.path.join(std.path.parent(old) ?? "/", ".${std.path.file_name(old) ?? "perigee"}.old")
+    let _ = try std.sys.Fs.remove_tree(aside)
+    if (try std.sys.Fs.rename(old, aside)).is_err() { return "Perigee isn't allowed to change its own folder. Download the new version instead." }
+    // A plain move only works on the same disk.
+    if (try std.sys.Fs.rename(new, old)).is_err() && said("/bin/cp", ["-pR", new.clone(), old.clone()], 120_000_000_000).is_none() {
+        let _ = try std.sys.Fs.remove_tree(old)
+        let _ = try std.sys.Fs.rename(aside, old)
+        return "The new version couldn't be put in place, so the old one is back."
+    }
+    let _ = try std.sys.Fs.remove_tree(aside)
+    ""
+}
+
+/// Starts a program that carries on after this one has closed.
+priv fn later(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = try { std.sys.spawn_io(cmd, how)? } catch { _ => return false }
+    // It's running either way; one that can't be let go of is closed with this program.
+    let .Err(stuck) = std.sys.IoChild.detach(move child) else { return true }
+    let std.sys.IoDetachError { child: left, error: _ } = move stuck
+    std.sys.IoChild.abort(move left)
+    false
+}

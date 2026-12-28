@@ -4,6 +4,7 @@ set -e
 cd "$(dirname "$0")/.."
 "${BLOOD:-$HOME/.blood/bin/blood}" build perigee.app.main -o dist/perigee
 app=dist/Perigee.app/Contents
+version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' app/package.blood)
 rm -rf dist/Perigee.app
 mkdir -p "$app/MacOS" "$app/Resources"
 cp dist/perigee "$app/MacOS/perigee"
@@ -12,7 +13,7 @@ cp -R app/assets "$app/Resources/assets"
 xcrun actool "$PWD/app/icon/perigee.icon" --compile "$PWD/$app/Resources" --platform macosx \
   --minimum-deployment-target 13.0 --app-icon perigee --output-partial-info-plist "$PWD/dist/icon.plist" > /dev/null
 rm -f dist/icon.plist
-cat > "$app/Info.plist" <<'P'
+cat > "$app/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -23,8 +24,8 @@ cat > "$app/Info.plist" <<'P'
 <key>CFBundleIconFile</key><string>perigee</string>
 <key>CFBundleIconName</key><string>perigee</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

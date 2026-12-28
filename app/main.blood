@@ -12,6 +12,11 @@ const STALE: str = "Couldn't reach skills.sh, so this is the list from before."
 struct Shelf { at: i64 = 0, hits: Vec<perigee.core.Hit> = [] }
 
 struct App {
+    /// How this copy of Perigee was installed.
+    copy: perigee.core.Copy = .ByHand
+    /// Set once a new version is in place, to close this one.
+    leaving: bool = false
+    newer_at: u64 = 0
     m: Model
     s: Scene
     home: str
@@ -157,9 +162,18 @@ priv fn system_dark() -> bool needs { perigee.system.Sys, std.sys.Process } {
     said.contains("dark")
 }
 
+/// Where this program is, with ordinary slashes. Windows can put `\\\\?\\` in front, which turns off
+/// the handling of `/` and `..` that everything here relies on.
+priv fn own_path() -> str needs { std.sys.Process } {
+    let me = std.sys.Process.self_path() ?? ""
+    if std.os.target() != .Windows { return me }
+    me = std.text.replace(me, "\\", "/")
+    if me.starts_with("//?/") { me[4..me.len()].clone() } else { me }
+}
+
 /// Inside the Mac app the pictures are in `Resources`; elsewhere they sit beside the program.
 priv fn assets_dir() -> str needs { std.sys.Fs, std.sys.Process } {
-    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    let here = std.path.parent(own_path()) ?? "."
     for d in [std.path.join(here, "../Resources/assets"), std.path.join(here, "assets"), std.path.join(here, "../app/assets")] {
         if std.sys.Fs.exists(d) ?? false { return d.clone() }
     }
@@ -207,6 +221,8 @@ pub fn main() -> u8 { provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks
 priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let args = std.os.args()
     let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
+    // How a new version is checked before it replaces this one.
+    if args == ["--version"] { let _ = try std.sys.Stdio.write_out("Perigee ${perigee.core.VERSION}\n"); return 0 }
     let config = std.sys.config_dir() ?? home.clone()
     let base = std.path.join(std.sys.cache_dir() ?? std.sys.temp_dir(), "perigee")
     // `FOLDER --shot FILE SCREEN` draws a screen off screen and saves it, for checking the design.
@@ -231,7 +247,10 @@ priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.s
     if screen.contains("first") { m.first_run = true }
     let mac = std.os.target() == .MacOs
     let s = Scene { look: Look.of(m.is_light()), icons: Icons {}, art: Art {}, faces: [], top: top_space(std.os.target()), mac, agents: if m.first_run { agents_here(home) } else { [] }, likely: if m.first_run { perigee.core.likely_folder(home) } else { .None }, home: home.clone(), reveal: reveal_label(std.os.target()), page: Page {} }
-    let app = App { m, s, home, config, base: base.clone(), shelf: load_shelf(base) }
+    let me = own_path()
+    let uninstaller = std.sys.Fs.exists(std.path.join(std.path.parent(me) ?? "", "unins000.exe")) ?? false
+    let copy = perigee.core.copy_of(me, std.sys.Env.var("APPIMAGE") ?? "", std.os.target(), uninstaller)
+    let app = App { copy, m, s, home, config, base: base.clone(), shelf: load_shelf(base) }
     let _ = app.m.take(look(app.m.set, app.home))
     if !app.m.first_run { app.m.todo.push(.Check) }
     tidy(base)
@@ -308,7 +327,7 @@ priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.s
                 r.invalidate_all()
             }
             while done.try_recv() is .Ok(d) {
-                if d is .Face { .. } { app.faces -= 1 } else if d is .Popular { .. } { app.fetching = false } else if d is .Step { .. } || d is .Tools { .. } {} else { app.waiting -= 1 }
+                if d is .Face { .. } { app.faces -= 1 } else if d is .Popular { .. } { app.fetching = false } else if d is .Step { .. } || d is .Tools { .. } || d is .Newer { .. } {} else { app.waiting -= 1 }
                 if d is .Face { owner, file: .Some(path) } {
                     let _ = r.with_window(ui.app.MAIN) { mut sh => { let id = picture(mut sh, path); if !id.is_none() { app.s.faces.push((owner.clone(), id)) } } }
                 }
@@ -327,6 +346,12 @@ priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.s
                 if app.check_at > 0 && !app.m.checking { app.m.todo.push(.Check) }
                 app.check_at = now + 21_600_000_000_000
             }
+            // Asked for on opening, then once a day.
+            if !app.m.first_run && !driven && shot.is_empty() && now >= app.newer_at {
+                app.newer_at = now + 86_400_000_000_000
+                app.m.act(.AskNewer)
+            }
+            if app.leaving { app.leaving = false; r.request_quit() }
             let shown = "${app.m.picked}\n${match app.m.shown_copy() { .Some((p, _)) => app.m.places[p].path.clone(), .None => "" }}"
             if app.m.files_for != shown {
                 app.m.files = files_of(app.m)
@@ -430,6 +455,14 @@ priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.s
                         }
                     }
                     .GetGit => { if !get_git() { app.m.say("Get Git from git-scm.com, then come back here.", false, false) } else if std.os.target() == .MacOs { app.m.say("Follow Apple's installer, then come back here.", false, false) } }
+                    .AskNewer => { let _ = quick.try_send(.Newer { copy: app.copy.clone() }) }
+                    .OpenReleases => { if !browse(perigee.core.RELEASES) { app.m.say("Get it from github.com/rkeshs/perigee.", false, false) } }
+                    .Renew(release) => {
+                        app.m.busy = RENEWING
+                        app.m.notice = .None
+                        app.waiting += 1
+                        let _ = hands.try_send(.Renew { release, copy: app.copy.clone() })
+                    }
                     .Stop => { let _ = stop.try_send(true) }
                     .Undo => {
                         if app.last.steps.is_empty() { app.m.say("There's nothing to undo.", false, false) }
@@ -506,6 +539,8 @@ priv fn stage(mut m: Model, screen: str) {
     if screen.contains("loading") { m.tab = .Discover; m.found = .None; m.hits = [] }
     if screen.contains("read") { m.reading = "SKILL.md" }
     if screen.contains("refreshing") { m.act(.Open(.Discover)); m.refreshing = true }
+    if screen.contains("newer") { m.fresh = .Some(perigee.core.Release { version: "0.2.0", url: if screen.contains("page") { "" } else { "x" } }) }
+    if screen.contains("renewing") { m.busy = RENEWING }
     if screen.contains("gitless") { m.git = .Some(false) }
     if screen.contains("checking") { m.checking = true }
     if screen.contains("busy") { m.busy = "Installing supabase-postgres-best-practices" }
@@ -573,7 +608,11 @@ priv fn get_git() -> bool needs { perigee.system.Sys, std.sys.Process } {
         let started = try { let _ = std.sys.Process.run(cmd)?; true } catch { _ => false }
         if started { return true }
     }
-    let page = "https://git-scm.com/downloads"
+    browse("https://git-scm.com/downloads")
+}
+
+/// Opens a web page with the system's browser.
+priv fn browse(page: str) -> bool needs { perigee.system.Sys, std.sys.Process } {
     if perigee.system.open_page(page) { return true }
     let cmd = std.sys.command("xdg-open")
     std.sys.arg(mut cmd, page)
@@ -594,7 +633,7 @@ priv fn taken(mut app: App, move places: Vec<perigee.core.Place>) needs { std.sy
     if !gone.is_empty() { app.m.say("${if gone.len() == 1 { "1 deleted project" } else { "${gone.len()} deleted projects" }} removed: ${std.text.join(gone, ", ")}", false, false) }
 }
 
-priv fn finish(mut app: App, move d: Done) needs { std.sys.Fs, std.sys.Clock } {
+priv fn finish(mut app: App, move d: Done) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     match move d {
         .Checked { turn, places, found, git } => { if turn == app.turn { app.m.git = .Some(git); app.m.checked(places, found) } }
         .Found { turn, hits } => {
@@ -634,6 +673,15 @@ priv fn finish(mut app: App, move d: Done) needs { std.sys.Fs, std.sys.Clock } {
             if back { app.m.say("Git is here now, so everything works.", false, false); app.m.todo.push(.Check) }
         }
         .Step { name, ended } => app.m.step(name, ended)
+        .Newer { asked } => {
+            app.m.asked = .Some(asked.is_some())
+            if asked is .Some(r) { app.m.fresh = r }
+        }
+        .Renewed { ready, why } => {
+            app.m.busy = ""
+            let trouble = if why.is_empty() { perigee.core.swap_in(ready, app.copy) } else { why }
+            if trouble.is_empty() { app.leaving = true } else { app.m.say(trouble, true, false) }
+        }
         .Changed { left, verb, saying, change, copies, worked, failed, why } => {
             app.m.busy = ""
             app.m.busy_at = .None

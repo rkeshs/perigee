@@ -38,3 +38,5 @@ Name: "{autoprograms}\Perigee"; Filename: "{app}\Perigee.exe"
 Name: "{autodesktop}\Perigee"; Filename: "{app}\Perigee.exe"; Tasks: desktopicon
 [Run]
 Filename: "{app}\Perigee.exe"; Description: "Open Perigee"; Flags: nowait postinstall skipifsilent
+; After Perigee updates itself, which runs this without any windows.
+Filename: "{app}\Perigee.exe"; Flags: nowait skipifnotsilent

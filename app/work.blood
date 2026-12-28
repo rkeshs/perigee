@@ -14,6 +14,9 @@ pub enum Job {
     Popular
     /// Looks for what Perigee needs on this computer.
     Tools
+    /// Asks whether there's a newer Perigee.
+    Newer { copy: perigee.core.Copy }
+    Renew { release: perigee.core.Release, copy: perigee.core.Copy }
     About { hit: perigee.core.Hit }
     Face { owner: str }
     Change { verb: Verb, items: Vec<Item>, saying: str }
@@ -26,6 +29,9 @@ pub enum Done {
     Found { turn: u64, hits: Option<Vec<perigee.core.Hit>> }
     Popular { hits: Option<Vec<perigee.core.Hit>> }
     Tools { git: bool }
+    Newer { asked: Option<Option<perigee.core.Release>> }
+    /// What to put in place of this copy, or why there's nothing.
+    Renewed { ready: str, why: str }
     About { key: str, text: str }
     Face { owner: str, file: Option<str> }
     /// One skill of several has been started, or has ended well or badly.
@@ -39,6 +45,8 @@ pub fn work(move job: Job, base: str, done: std.sync.Channel<Done>, stop: std.sy
     match move job {
         .Check { turn, places } => { let git = perigee.core.has_git(); let found = if git { perigee.core.check_updates(places, repos) } else { [] }; .Checked { turn, places, found, git } }
         .Tools => .Tools { git: perigee.core.has_git() }
+        .Newer { copy } => .Newer { asked: perigee.core.newest_release(copy) }
+        .Renew { release, copy } => { let (ready, why) = perigee.core.fetch_release(release, copy, std.path.join(base, "update")); .Renewed { ready, why } }
         .Find { turn, words } => {
             let hits = if perigee.core.repo_in(words) is .Some(source) { perigee.core.skills_in(source, repos) }
                 else { perigee.core.search(words) }

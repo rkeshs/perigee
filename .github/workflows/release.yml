@@ -1,0 +1,109 @@
+# Builds and tries every download. Pushing a tag like v0.2.0 also puts them in a draft release.
+name: Release
+on:
+  push: { tags: ["v*"] }
+  workflow_dispatch:
+permissions: { contents: write }
+env: { BLOOD_VERSION: 0.0.25 }
+jobs:
+  mac:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/v$BLOOD_VERSION/tools/install/install.sh
+          sh install.sh --version $BLOOD_VERSION
+          echo "$HOME/.blood/bin" >> $GITHUB_PATH
+          python3 -m venv $RUNNER_TEMP/v && $RUNNER_TEMP/v/bin/pip -q install dmgbuild==1.6.5
+      - run: blood pkg fetch
+      - run: DMGBUILD=$RUNNER_TEMP/v/bin/dmgbuild ./scripts/mac-dmg.sh
+      - run: test "$(dist/Perigee.app/Contents/MacOS/perigee --version)" = "Perigee $(./scripts/version.sh)"
+      - uses: actions/upload-artifact@v5
+        with: { name: mac, path: dist/Perigee-*, if-no-files-found: error }
+  windows:
+    runs-on: windows-2025
+    env: { BLOOD_CPU: x86-64 }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          pwsh -File "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD_VERSION
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress | Select-Object -Last 2 }
+      - run: blood pkg fetch
+      - shell: pwsh
+        run: ./scripts/windows.ps1
+      - name: Install it and look
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist/Perigee-*-setup.exe
+          Start-Process -Wait $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          $app = "$env:LOCALAPPDATA\Programs\Perigee"
+          Get-ChildItem $app
+          Start-Sleep 5
+          Get-Process Perigee | Format-Table Id, Path, MainWindowTitle
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = New-Object Drawing.Bitmap 1600, 1000
+          [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+          $b.Save("$pwd\screen.png")
+          # Installing over a running copy is what an update does.
+          Start-Process -Wait $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"
+          Start-Sleep 4
+          Get-Process Perigee | Format-Table Id, Path, MainWindowTitle
+          Stop-Process -Name Perigee
+          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt "$app\Perigee.exe" -ArgumentList '--drive', '"wait 1500;say;shot first.png;click 400 545;wait 800;say;shot main.png;click 60 120;wait 6000;say;shot discover.png"'
+          if (!$p.WaitForExit(90000)) { $p.Kill(); "timed out" }
+          Get-Content out.txt, err.txt
+          $v = Start-Process -PassThru -Wait -NoNewWindow -RedirectStandardOutput v.txt "$app\Perigee.exe" -ArgumentList "--version"
+          Get-Content v.txt
+      - uses: actions/upload-artifact@v5
+        with: { name: windows, path: dist/Perigee-*, if-no-files-found: error }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: { name: windows-look, path: "*.png" }
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev mesa-vulkan-drivers libvulkan1 xvfb imagemagick patchelf fonts-noto-core
+          curl -fsSL https://apt.llvm.org/llvm.sh -o llvm.sh && sudo bash llvm.sh 19
+          curl -fsSL -o wgpu.zip https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip
+          echo "wgpu $(sha256sum wgpu.zip)"
+          unzip -q wgpu.zip -d wgpu && sudo cp -r wgpu/include/webgpu /usr/local/include/ && sudo cp wgpu/lib/libwgpu_native.so /usr/local/lib/ && sudo ldconfig
+          curl -fsSLO https://github.com/anomalyco/blood/raw/v$BLOOD_VERSION/tools/install/install.sh
+          sh install.sh --version $BLOOD_VERSION
+          echo "$HOME/.blood/bin" >> $GITHUB_PATH
+      - run: blood pkg fetch
+      - run: ./scripts/linux.sh
+      - name: Install it and look
+        run: |
+          sudo rm /usr/local/lib/libwgpu_native.so && sudo ldconfig
+          sudo apt-get install -yqq ./dist/Perigee-*.deb
+          perigee --version
+          a=$(ls $PWD/dist/Perigee-*.AppImage); $a --appimage-extract-and-run --version
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          Xvfb :9 -screen 0 1300x860x24 & sleep 2
+          DISPLAY=:9 perigee & sleep 8
+          DISPLAY=:9 import -window root screen.png
+          kill %2
+          timeout 60 $a --appimage-extract-and-run --drive "wait 1500;say;shot first.png;click 400 545;wait 800;say;shot main.png"
+      - uses: actions/upload-artifact@v5
+        with: { name: linux, path: dist/Perigee-*, if-no-files-found: error }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: { name: linux-look, path: "*.png" }
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [mac, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: test "v$(./scripts/version.sh)" = "$GITHUB_REF_NAME"
+      - uses: actions/download-artifact@v5
+        with: { pattern: "{mac,windows,linux}", path: out, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" out/* --draft --title "Perigee ${GITHUB_REF_NAME#v}" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }

@@ -104,6 +104,7 @@ priv fn sidebar(m: Model, s: Scene, mut v: ui.View<Msg>) {
                 v.col("fade", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("f", ui.Box { h: .Fixed(26.0), style: fade }); v.decorative() }
                 }
             }
+            if m.fresh is .Some(r) { renew_card(m, r, s, mut v) }
             gap(mut v, "sky", 78.0)
             v.row("foot", ui.Box { gap: 4.0, align: .Center }) { mut v =>
                 nav_in(mut v, "scan", if m.busy.is_empty() && !m.checking { s.art.dark.refresh } else { ui.ImageId.none() }, if !m.busy.is_empty() { m.doing() } else if m.checking { "Checking for updates" } else { "Rescan" }, "", false, 180.0, Look.on_picture(), .Rescan)
@@ -111,6 +112,20 @@ priv fn sidebar(m: Model, s: Scene, mut v: ui.View<Msg>) {
             }
         }
         v.row("edge", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("e", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge }) }
+    }
+}
+
+/// A newer Perigee. It waits here until someone has a moment, rather than getting in the way.
+priv fn renew_card(m: Model, r: perigee.core.Release, s: Scene, mut v: ui.View<Msg>) {
+    let st = card(mut v, s)
+    let strong = txt(mut v, 13.0, ui.FACE_SEMIBOLD, s.look.t1)
+    let sub = txt(mut v, 12.0, ui.FACE_REGULAR, s.look.t2)
+    v.col("renew", ui.Box { style: st, pad: ui.Insets { left: 12.0, top: 11.0, right: 12.0, bottom: 12.0 }, gap: 9.0 }) { mut v =>
+        v.text("a", "Perigee ${r.version} is ready", strong)
+        if m.busy == RENEWING { v.row("w", ui.Box { h: .Fixed(28.0), gap: 9.0, align: .Center }) { mut v => loader(mut v, "l", 16.0, s.look); v.text("t", "Downloading", sub) } }
+        else if r.url.is_empty() { button(mut v, "b", "See what's new", .Plain, s, .Renew) }
+        else if m.busy.is_empty() { button(mut v, "b", "Update and restart", .Plain, s, .Renew) }
+        else { still_button(mut v, "b", "Update and restart", s.look) }
     }
 }
 
@@ -617,6 +632,20 @@ priv fn settings(m: Model, s: Scene, mut v: ui.View<Msg>) {
                 v.row("git", ui.Box { pad: ui.Insets.xy(14.0, 10.0), gap: 12.0, align: .Center }) { mut v =>
                     v.col("w", ui.Box { gap: 2.0 }) { mut v => v.text("a", "Git", item); v.text("b", "Downloads skills and finds new versions of them", sub) }
                     if m.can_download() { icon(mut v, "ok", s.icons.check, 15.0, 0.8); v.text("f", if m.git.is_some() { "Found" } else { "Looking" }, item) } else { button(mut v, "get", "Get Git", .Main, s, .GetGit) }
+                }
+            }
+            gap(mut v, "v0", 22.0)
+            v.text("h7", "This app", head)
+            gap(mut v, "v1", 8.0)
+            v.col("c7", ui.Box { style: st }) { mut v =>
+                v.row("ver", ui.Box { pad: ui.Insets.xy(14.0, 10.0), gap: 12.0, align: .Center }) { mut v =>
+                    v.col("w", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text("a", "Perigee ${perigee.core.VERSION}", item)
+                        v.text("b", if m.fresh is .Some(r) { "${r.version} is ready" } else { match m.asked { .None => "Looking for a newer version", .Some(true) => "Looks for a newer version once a day", .Some(false) => "Couldn't look for a newer version" } }, sub)
+                    }
+                    if m.busy == RENEWING || m.asked.is_none() { v.row("l", ui.Box { h: .Fixed(28.0), align: .Center }) { mut v => loader(mut v, "l", 16.0, l) } }
+                    else if m.fresh is .Some(r) { if r.url.is_empty() { button(mut v, "go", "See what's new", .Main, s, .Renew) } else if m.busy.is_empty() { button(mut v, "go", "Update and restart", .Main, s, .Renew) } else { still_button(mut v, "go", "Update and restart", l) } }
+                    else { button(mut v, "ask", "Check now", .Plain, s, .AskNewer) }
                 }
             }
             gap(mut v, "b0", 22.0)

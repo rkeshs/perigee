@@ -5,11 +5,11 @@ namespace perigee.core
 pub struct Hit { name: str, source: str, installs: u64 = 0, path: str = "" }
 
 /// Fetches a page with `curl`, which comes with macOS, Windows and most of Linux.
-priv fn curl(args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+priv fn curl(args: Vec<str>, longest: u64 = 70_000_000_000) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.command("curl")
     for a in ["-sSfL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "20", "--max-filesize", "8000000", "-A", "Perigee"] { std.sys.arg(mut cmd, a) }
     for a in args { std.sys.arg(mut cmd, a) }
-    std.sys.timeout(mut cmd, 70_000_000_000)
+    std.sys.timeout(mut cmd, longest)
     try { .Some(std.sys.Process.run(cmd)?.stdout) } catch { _ => .None }
 }
 
