@@ -74,15 +74,27 @@ Open any file in a skill without leaving the app: formatted Markdown, plain text
 
 ## Get Perigee
 
-There are no ready-made downloads yet, so for now you build it yourself.
-
-| System | State |
+| System | Download |
 |---|---|
-| macOS 15 or newer, Apple Silicon | Works. This is where it's made and tested. |
-| Windows 10 and 11 | The code compiles. Nobody has run it yet. |
-| Linux | The code compiles. Nobody has run it yet. |
+| **macOS** 15 or newer, Apple Silicon | [Perigee-mac.dmg](https://github.com/rkeshs/perigee/releases/latest) |
+| **Windows** 10 or 11, 64-bit | [Perigee-windows-setup.exe](https://github.com/rkeshs/perigee/releases/latest) |
+| **Linux**, 64-bit Intel or AMD | [AppImage or .deb](https://github.com/rkeshs/perigee/releases/latest) |
 
-If you try it on Windows or Linux, [an issue](https://github.com/rkeshs/perigee/issues) saying how it went would help a lot.
+Perigee tells you when there's a new version, and updates itself when you say so. The `.deb` and the Windows `.zip` only tell you.
+
+It's new, and has mostly been used on a Mac. If something's off on Windows or Linux, [please open an issue](https://github.com/rkeshs/perigee/issues).
+
+### The first time you open it
+
+Perigee isn't signed, because that costs money every year and this is a hobby. So your system will warn you once:
+
+- **macOS** says it can't check the app. Close that message, open **System Settings**, then **Privacy & Security**, scroll down and press **Open Anyway**.
+- **Windows** may say it protected your PC. Press **More info**, then **Run anyway**.
+- **Linux:** for the AppImage, allow it to run first: `chmod +x Perigee-*.AppImage`.
+
+If you'd rather not, build it yourself.
+
+### Build it yourself
 
 **1. Install [Blood](https://github.com/anomalyco/blood#get-started)**, the language Perigee is written in. On a Mac it needs Xcode's Command Line Tools.
 
@@ -101,9 +113,7 @@ blood build perigee.app.main -o dist/perigee
 ./dist/perigee
 ```
 
-On a Mac with the full Xcode, `./scripts/mac-app.sh` makes a proper `dist/Perigee.app` with its icon.
-
-On Linux, Blood's window library needs [a few more packages](https://github.com/anomalyco/blood/tree/dev/pkg/ui#readme), and choosing a folder uses `zenity` or `kdialog`.
+The scripts that make the downloads are in [`scripts`](scripts), and [release.yml](.github/workflows/release.yml) shows what each system needs. On Linux, choosing a folder uses `zenity` or `kdialog`.
 
 ### What it needs to run
 
