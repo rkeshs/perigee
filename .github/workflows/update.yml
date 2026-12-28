@@ -8,11 +8,12 @@ permissions: { contents: read }
 env:
   GH_TOKEN: ${{ github.token }}
   FROM: ${{ inputs.from }}
-  # Settings, "Check now", then the same button once it says "Update and restart".
-  STEPS: "size 1180 760;wait 500;cmd ,;wait 300;shot 1.png;click 712 478;wait 4000;shot 2.png;click 684 478;wait 500;say"
 jobs:
   windows:
     runs-on: windows-2025
+    env:
+      # Settings, "Check now", then the same button once it says "Update and restart".
+      STEPS: "size 1180 760;wait 500;cmd ,;wait 300;click 710 499;wait 4000;shot ready.png;click 684 499;wait 500;say"
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
@@ -40,6 +41,9 @@ jobs:
         with: { name: windows, path: "*.png" }
   linux:
     runs-on: ubuntu-24.04
+    env:
+      # Settings, "Check now", then the same button once it says "Update and restart".
+      STEPS: "size 1180 760;wait 500;cmd ,;wait 300;click 710 507;wait 4000;shot ready.png;click 684 507;wait 500;say"
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
