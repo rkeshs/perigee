@@ -36,10 +36,13 @@ jobs:
       - shell: pwsh
         run: ./scripts/windows.ps1
       - name: Install it and look
+        timeout-minutes: 6
         shell: pwsh
         run: |
           $setup = Get-ChildItem dist/Perigee-*-setup.exe
-          Start-Process -Wait $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          # Not -Wait, which would also wait for the Perigee it opens.
+          function Install { $p = Start-Process -PassThru $setup -ArgumentList $args; if (!$p.WaitForExit(120000)) { throw "the installer is stuck" }; "installer exit $($p.ExitCode)" }
+          Install /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
           $app = "$env:LOCALAPPDATA\Programs\Perigee"
           Get-ChildItem $app
           Start-Sleep 5
@@ -49,7 +52,7 @@ jobs:
           [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
           $b.Save("$pwd\screen.png")
           # Installing over a running copy is what an update does.
-          Start-Process -Wait $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"
+          Install /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS
           Start-Sleep 4
           Get-Process Perigee | Format-Table Id, Path, MainWindowTitle
           Stop-Process -Name Perigee
