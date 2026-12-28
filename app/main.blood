@@ -675,7 +675,7 @@ priv fn finish(mut app: App, move d: Done) needs { std.sys.Fs, std.sys.Clock, st
         .Step { name, ended } => app.m.step(name, ended)
         .Newer { asked } => {
             app.m.asked = .Some(asked.is_some())
-            if asked is .Some(r) { app.m.fresh = r }
+            if asked is .Some(r) { app.m.newest = r.is_none(); app.m.fresh = r }
         }
         .Renewed { ready, why } => {
             app.m.busy = ""

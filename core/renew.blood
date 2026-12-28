@@ -5,7 +5,7 @@
 namespace perigee.core
 
 /// Kept the same as in `app/package.blood`; `scripts/version.sh` changes both.
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.1"
 pub const RELEASES: str = "https://github.com/rkeshs/perigee/releases"
 const LATEST: str = "https://api.github.com/repos/rkeshs/perigee/releases/latest"
 

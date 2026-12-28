@@ -1,7 +1,7 @@
 /// The Perigee window.
 Package {
     name: "perigee.app"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "perigee.app.main"
     deps: [
         Dep { name: "perigee.core", caps: [.Fs, .Process, .Env] }

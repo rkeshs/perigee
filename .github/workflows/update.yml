@@ -1,0 +1,61 @@
+# Installs an older release, presses "Update and restart" in it, and checks that the newest one opens.
+name: Update test
+on:
+  workflow_dispatch:
+    inputs:
+      from: { description: "The version to start from, such as 0.1.0", required: true }
+permissions: { contents: read }
+env:
+  GH_TOKEN: ${{ github.token }}
+  FROM: ${{ inputs.from }}
+  # Settings, "Check now", then the same button once it says "Update and restart".
+  STEPS: "size 1180 760;wait 500;cmd ,;wait 300;shot 1.png;click 712 478;wait 4000;shot 2.png;click 684 478;wait 500;say"
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: |
+          gh release download "v$env:FROM" -p "*-windows-setup.exe" -D old
+          $want = (gh release view --json tagName --jq .tagName).TrimStart("v")
+          $p = Start-Process -PassThru (Get-ChildItem old/*.exe) -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          if (!$p.WaitForExit(120000)) { throw "the installer is stuck" }
+          Start-Sleep 3
+          Stop-Process -Name Perigee -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force "$env:APPDATA\perigee" | Out-Null
+          '{"folders":[],"system":false}' | Set-Content "$env:APPDATA\perigee\settings.json"
+          $exe = "$env:LOCALAPPDATA\Programs\Perigee\Perigee.exe"
+          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardError err.txt $exe -ArgumentList '--drive', "`"$env:STEPS`""
+          if (!$p.WaitForExit(120000)) { Get-Content err.txt; throw "it never closed" }
+          Get-Content err.txt
+          Start-Sleep 25
+          Get-Process Perigee | Format-Table Id, Path, StartTime
+          Start-Process -Wait -NoNewWindow -RedirectStandardOutput v.txt $exe -ArgumentList "--version"
+          $now = (Get-Content v.txt).Trim(); "now: $now, wanted: Perigee $want"
+          if ($now -ne "Perigee $want" -or !(Get-Process Perigee)) { exit 1 }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: { name: windows, path: "*.png" }
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends xvfb mesa-vulkan-drivers libvulkan1 libwayland-client0 libxkbcommon0 libxcb-randr0 libharfbuzz0b fuse3 fonts-noto-core
+          gh release download "v$FROM" -p "*.AppImage" -D old
+          want=$(gh release view --json tagName --jq .tagName)
+          mv old/*.AppImage Perigee.AppImage && chmod +x Perigee.AppImage
+          mkdir -p ~/.config/perigee && echo '{"folders":[],"system":false}' > ~/.config/perigee/settings.json
+          export XDG_RUNTIME_DIR=$(mktemp -d) DISPLAY=:9
+          Xvfb :9 -screen 0 1300x860x24 & sleep 2
+          timeout 120 "$PWD/Perigee.AppImage" --drive "$STEPS"
+          sleep 8
+          ps -axo pid,args | grep -i "[p]erigee" || { echo "it didn't open again"; exit 1; }
+          now=$(./Perigee.AppImage --version); echo "now: $now, wanted: Perigee ${want#v}"
+          test "$now" = "Perigee ${want#v}"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: { name: linux, path: "*.png" }

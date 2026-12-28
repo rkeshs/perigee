@@ -641,7 +641,7 @@ priv fn settings(m: Model, s: Scene, mut v: ui.View<Msg>) {
                 v.row("ver", ui.Box { pad: ui.Insets.xy(14.0, 10.0), gap: 12.0, align: .Center }) { mut v =>
                     v.col("w", ui.Box { gap: 2.0 }) { mut v =>
                         v.text("a", "Perigee ${perigee.core.VERSION}", item)
-                        v.text("b", if m.fresh is .Some(r) { "${r.version} is ready" } else { match m.asked { .None => "Looking for a newer version", .Some(true) => "Looks for a newer version once a day", .Some(false) => "Couldn't look for a newer version" } }, sub)
+                        v.text("b", if m.fresh is .Some(r) { "${r.version} is ready" } else { match m.asked { .None => "Looking for a newer version", .Some(true) => if m.newest { "This is the newest version" } else { "Looks for a newer version once a day" }, .Some(false) => "Couldn't look for a newer version" } }, sub)
                     }
                     if m.busy == RENEWING || m.asked.is_none() { v.row("l", ui.Box { h: .Fixed(28.0), align: .Center }) { mut v => loader(mut v, "l", 16.0, l) } }
                     else if m.fresh is .Some(r) { if r.url.is_empty() { button(mut v, "go", "See what's new", .Main, s, .Renew) } else if m.busy.is_empty() { button(mut v, "go", "Update and restart", .Main, s, .Renew) } else { still_button(mut v, "go", "Update and restart", l) } }

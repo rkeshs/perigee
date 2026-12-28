@@ -191,6 +191,8 @@ pub struct Model {
     fresh: Option<perigee.core.Release> = .None
     /// How asking for one went: `.None` while it's being asked.
     asked: Option<bool> = .Some(true)
+    /// Set once an answer came back and there was nothing newer.
+    newest: bool = false
     /// Whether Git is on this computer, once that's been looked into.
     git: Option<bool> = .None
     /// The shown skill's files, and which skill and place they were read for.
