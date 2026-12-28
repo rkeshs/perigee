@@ -6,6 +6,6 @@ Package {
         symbols: ["perigee_*"]
         macos: Link { c_sources: ["system_mac.m"], c_flags: ["-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["AppKit", "Foundation"] }
         linux: Link { c_sources: ["system_other.c"] }
-        windows: Link { c_sources: ["system_other.c"], libs: ["advapi32"] }
+        windows: Link { c_sources: ["system_other.c"], libs: ["advapi32", "ole32", "shell32", "user32", "uuid"] }
     }
 }

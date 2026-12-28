@@ -3,6 +3,9 @@ namespace perigee.system
 pub extern service Sys {
     fn set_icon(path: [u8]) -> i32 = "perigee_set_icon"
     fn dark_mode() -> i32 = "perigee_dark_mode"
+    fn choose_folder(from: [u8], mut out: [u8]) -> i32 = "perigee_choose_folder"
+    fn open_page(url: [u8]) -> i32 = "perigee_open_page"
+    fn reveal(path: [u8]) -> i32 = "perigee_reveal"
 }
 
 /// Shows the picture at `path` in the Mac's Dock while the app runs. Says whether it worked.
@@ -11,3 +14,21 @@ pub fn set_icon(path: str) -> bool needs { Sys } { Sys.set_icon(std.bytes.of_str
 
 /// Whether the system is in dark mode. `.None` where there's no way to ask, as on Linux.
 pub fn dark_mode() -> Option<bool> needs { Sys } { match Sys.dark_mode() { 1 => .Some(true), 0 => .Some(false), _ => .None } }
+
+@derive(Eq) pub enum Picked { Folder(str), Cancelled, CannotAsk }
+
+/// Asks for a folder with the system's own picker, starting in `from`. Only call this from the
+/// main thread.
+pub fn choose_folder(from: str) -> Picked needs { Sys } {
+    let out = std.Vec.zeroed_u8(8192)
+    let n = Sys.choose_folder(std.bytes.of_str(from), mut out)
+    if n < 0 { return .CannotAsk }
+    if n == 0 { return .Cancelled }
+    try { .Folder(std.text.from_utf8_slice(out[0..n.to_u64()])?) } catch { _ => .Cancelled }
+}
+
+/// Opens a web page in the browser. Says whether it worked, which it can't on Linux.
+pub fn open_page(url: str) -> bool needs { Sys } { Sys.open_page(std.bytes.of_str(url)) == 1 }
+
+/// Shows a file in Finder or Explorer. Says whether it worked, which it can't on Linux.
+pub fn reveal(path: str) -> bool needs { Sys } { Sys.reveal(std.bytes.of_str(path)) == 1 }

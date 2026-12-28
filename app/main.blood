@@ -97,14 +97,8 @@ priv fn save_settings(mut m: Model, config: str) needs { std.sys.Fs } {
 }
 
 /// Asks for a folder with the system's own picker. `.None` when it's cancelled.
-priv fn choose_folder(from: str) -> Option<str> needs { ui.desktop.Host, std.sys.Process } {
-    let opts = ui.desktop.OpenFileOptions {
-        title: .Some("Choose your projects folder"), prompt: .Some("Use this folder"), directory: .Some(from.clone())
-        can_choose_files: false, can_choose_directories: true
-    }
-    let picked = try { ui.desktop.open_files(opts)? } catch { _ => return choose_on_linux() }
-    if picked is .Some(paths) { if !paths.is_empty() { return .Some(paths[0].clone()) } }
-    .None
+priv fn choose_folder(from: str) -> Option<str> needs { perigee.system.Sys, std.sys.Process } {
+    match perigee.system.choose_folder(from) { .Folder(p) => .Some(p), .Cancelled => .None, .CannotAsk => choose_on_linux() }
 }
 
 /// Linux has no single picker, so this uses whichever the desktop came with.
@@ -208,9 +202,9 @@ priv fn items_for(m: Model, name: str, places: Vec<u64>) -> Vec<Item> {
     out
 }
 
-pub fn main() -> u8 { provide { ui.WindowHost, ui.desktop.Host.Live, std.sys.Host, std.tasks.PoolTasks, perigee.system.Sys } { run() } }
+pub fn main() -> u8 { provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, perigee.system.Sys } { run() } }
 
-priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let args = std.os.args()
     let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
     let config = std.sys.config_dir() ?? home.clone()
@@ -572,7 +566,7 @@ priv fn open_page(mut sh: ui.Window, mut app: App) needs { ui.WindowHost, std.sy
 }
 
 /// Starts installing Git: Apple's own installer on a Mac, and the download page elsewhere.
-priv fn get_git() -> bool needs { ui.desktop.Host, std.sys.Process } {
+priv fn get_git() -> bool needs { perigee.system.Sys, std.sys.Process } {
     if std.os.target() == .MacOs {
         let cmd = std.sys.command("/usr/bin/xcode-select")
         std.sys.arg(mut cmd, "--install")
@@ -580,15 +574,15 @@ priv fn get_git() -> bool needs { ui.desktop.Host, std.sys.Process } {
         if started { return true }
     }
     let page = "https://git-scm.com/downloads"
-    if (try ui.desktop.open_url(page)).is_ok() { return true }
+    if perigee.system.open_page(page) { return true }
     let cmd = std.sys.command("xdg-open")
     std.sys.arg(mut cmd, page)
     try { let _ = std.sys.Process.run(cmd)?; true } catch { _ => false }
 }
 
 /// Opens the folder a file is in.
-priv fn reveal(path: str) -> bool needs { ui.desktop.Host, std.sys.Process } {
-    if (try ui.desktop.reveal_file(path)).is_ok() { return true }
+priv fn reveal(path: str) -> bool needs { perigee.system.Sys, std.sys.Process } {
+    if perigee.system.reveal(path) { return true }
     let cmd = std.sys.command("xdg-open")
     std.sys.arg(mut cmd, std.path.parent(path) ?? "/")
     try { let _ = std.sys.Process.run(cmd)?; true } catch { _ => false }
