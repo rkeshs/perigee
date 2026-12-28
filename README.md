@@ -96,6 +96,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 ```sh
 git clone https://github.com/rkeshs/perigee.git
 cd perigee
+blood pkg fetch
 blood build perigee.app.main -o dist/perigee
 ./dist/perigee
 ```

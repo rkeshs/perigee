@@ -33,8 +33,9 @@ If you need a change soon, fork it. The licence allows that, and I won't mind.
 Perigee is written in [Blood](https://github.com/anomalyco/blood). The [README](README.md#get-perigee) shows how to install it and build the app.
 
 ```sh
-blood check    # types and ownership
-blood test     # all the tests
+blood pkg fetch    # the first time only
+blood check        # types and ownership
+blood test         # all the tests
 ```
 
 Run both before you open a pull request.

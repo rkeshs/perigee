@@ -10,25 +10,27 @@ jobs:
   mac:
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install Blood
         run: |
           curl -fsSLO https://github.com/anomalyco/blood/raw/v$BLOOD_VERSION/tools/install/install.sh
           sh install.sh --version $BLOOD_VERSION
           echo "$HOME/.blood/bin" >> $GITHUB_PATH
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test
   windows:
     runs-on: windows-2025
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install Blood
         shell: pwsh
         run: |
           Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
           pwsh -File "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD_VERSION
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test
       - name: Build
@@ -41,17 +43,18 @@ jobs:
           if (!$p.WaitForExit(60000)) { $p.Kill(); "timed out" }
           Get-Content out.txt, err.txt
           "exit $($p.ExitCode)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with: { name: windows-look, path: "*.png", if-no-files-found: warn }
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install Blood
         run: |
           curl -fsSLO https://github.com/anomalyco/blood/raw/v$BLOOD_VERSION/tools/install/install.sh
           sh install.sh --version $BLOOD_VERSION
           echo "$HOME/.blood/bin" >> $GITHUB_PATH
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test
