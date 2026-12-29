@@ -72,6 +72,9 @@ jobs:
           $p = Start-Process -PassThru "$app\unins000.exe" -ArgumentList /VERYSILENT, /SUPPRESSMSGBOXES, /NORESTART; $p.WaitForExit(60000) | Out-Null
           Start-Sleep 3
           if ((UserPath) -ne $before) { throw "uninstalling left the command in Path: $(UserPath)" }
+          "The command went with the app."
+          # One command above was meant to fail, and its status would otherwise end the step.
+          exit 0
       - uses: actions/upload-artifact@v5
         with: { name: windows, path: dist/Perigee-*, if-no-files-found: error }
       - uses: actions/upload-artifact@v5
