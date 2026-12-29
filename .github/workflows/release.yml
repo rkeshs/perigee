@@ -50,6 +50,28 @@ jobs:
           if (!(Test-Path "$env:USERPROFILE\.claude\skills\*\SKILL.md")) { throw "the skill wasn't installed" }
           $v = Start-Process -PassThru -Wait -NoNewWindow -RedirectStandardOutput v.txt "$app\Perigee.exe" -ArgumentList "--version"
           Get-Content v.txt
+          # The command line tool, the way a new terminal would find it.
+          function Drive($steps) { $p = Start-Process -PassThru -NoNewWindow -RedirectStandardError err.txt "$app\Perigee.exe" -ArgumentList '--drive', "`"$steps`""; if (!$p.WaitForExit(90000)) { $p.Kill(); throw "timed out" }; Get-Content err.txt }
+          function UserPath { (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
+          $before = UserPath
+          Drive "wait 1500;cmd ,;wait 500;add tool;wait 500;say;shot tool.png"
+          UserPath
+          $env:Path = "$([Environment]::GetEnvironmentVariable('Path', 'User'));$env:Path"
+          (Get-Command perigee).Source
+          if ((perigee --version) -ne (Get-Content v.txt).Trim()) { throw "the command doesn't work" }
+          perigee list
+          perigee install vercel-labs/skills triage --global --yes; if ($LASTEXITCODE) { throw "install failed" }
+          if (!(Test-Path "$env:USERPROFILE\.claude\skills\triage\SKILL.md")) { throw "Claude Code can't use it" }
+          perigee undo --yes; if ($LASTEXITCODE -or (Test-Path "$env:USERPROFILE\.agents\skills\triage")) { throw "undo failed" }
+          perigee outdated --json; if ($LASTEXITCODE) { throw "outdated failed" }
+          perigee remove nothing --global; if ($LASTEXITCODE -ne 1) { throw "that should have failed" }
+          Drive "wait 500;drop tool;wait 500;say"
+          if ((UserPath) -ne $before) { throw "Path wasn't put back: $(UserPath)" }
+          Drive "wait 500;add tool;wait 500"
+          # Uninstalling the app takes the command with it.
+          $p = Start-Process -PassThru "$app\unins000.exe" -ArgumentList /VERYSILENT, /SUPPRESSMSGBOXES, /NORESTART; $p.WaitForExit(60000) | Out-Null
+          Start-Sleep 3
+          if ((UserPath) -ne $before) { throw "uninstalling left the command in Path: $(UserPath)" }
       - uses: actions/upload-artifact@v5
         with: { name: windows, path: dist/Perigee-*, if-no-files-found: error }
       - uses: actions/upload-artifact@v5
@@ -81,10 +103,18 @@ jobs:
           a=$(ls $PWD/dist/Perigee-*.AppImage); $a --appimage-extract-and-run --version
           export XDG_RUNTIME_DIR=$(mktemp -d)
           Xvfb :9 -screen 0 1300x860x24 & sleep 2
-          DISPLAY=:9 perigee & sleep 8
+          DISPLAY=:9 /opt/perigee/bin/perigee & sleep 8
           DISPLAY=:9 import -window root screen.png
           kill %2
           timeout 60 $a --appimage-extract-and-run --drive "wait 1500;say;shot first.png;click 400 545;wait 800;say;shot main.png"
+          # The command line tool: from the package, and then from the AppImage.
+          perigee install vercel-labs/skills triage --global --yes && test -f ~/.claude/skills/triage/SKILL.md
+          perigee undo --yes && test ! -e ~/.agents/skills/triage
+          export APPIMAGE_EXTRACT_AND_RUN=1 SHELL=/bin/bash
+          timeout 60 $a --drive "wait 500;cmd ,;add tool;wait 500;say;shot tool.png"
+          cat ~/.local/bin/perigee; grep -n "Added by Perigee" ~/.bashrc || true
+          test "$(~/.local/bin/perigee --version)" = "Perigee $(./scripts/version.sh)" && ~/.local/bin/perigee list --json
+          timeout 60 $a --drive "wait 500;drop tool;wait 500;say" && test ! -e ~/.local/bin/perigee
       - uses: actions/upload-artifact@v5
         with: { name: linux, path: dist/Perigee-*, if-no-files-found: error }
       - uses: actions/upload-artifact@v5
