@@ -1,7 +1,9 @@
 /// Uses the app the way a person would, from a script, for testing it end to end.
 ///
 /// Steps are separated by `;`: `click X Y`, `type TEXT`, `cmd K`, `key CODE`, `wait MS`, `quit`,
-/// `shot FILE`, and `say`, which prints what the window is showing.
+/// `shot FILE`, `pick FOLDER`, which is what the system's folder picker would answer,
+/// `add tool` and `drop tool`, for the buttons in Settings, and `say`, which prints what the window
+/// is showing.
 /// Each waits for the app to finish what it's doing, unless it starts with `!`.
 /// A first step of `size W H` opens the window that big.
 namespace perigee.app

@@ -188,10 +188,28 @@ pub fn outermost(found: Vec<(str, str)>) -> Vec<(str, str)> {
     out
 }
 
-/// The folder of the skill that calls itself `name`.
-pub fn folder_named(dir: str, listing: str, files: Vec<FileMark>, name: str) -> Option<str> needs { std.sys.Process } {
-    for (path, n) in named_skills(dir, listing, files) { if n == name { return skill_folder(path) } }
-    .None
+/// Finds a skill's folder in a repository: where it was last time, then a folder with its name, then
+/// the skill that calls itself that, and then a repository that is the skill.
+pub fn find_folder(dir: str, listing: str, all: Vec<FileMark>, name: str, hint: str) -> Option<str> needs { std.sys.Process } {
+    if skill_folder(hint) is .Some(f) { if holds(all, f) { return .Some(f) } }
+    let near = if hint.is_empty() { best_folder(all, name) } else { moved_to(all, name) }
+    if near.is_some() { return near }
+    let named = named_skills(dir, listing, all)
+    for (path, n) in named { if n == name { return skill_folder(path) } }
+    if top_is(all, named, name) { .Some("") } else { .None }
+}
+
+priv fn holds(files: Vec<FileMark>, folder: str) -> bool {
+    for f in files { if f.path == (if folder.is_empty() { "SKILL.md" } else { "$folder/SKILL.md" }) { return true } }
+    false
+}
+
+/// Whether the skill at the top of a repository can be taken for `name`. One that calls itself
+/// something else is a different skill, and installing it under this name would be wrong.
+pub fn top_is(files: Vec<FileMark>, named: Vec<(str, str)>, name: str) -> bool {
+    if !holds(files, "") { return false }
+    for (path, n) in named { if path == "SKILL.md" { return std.text.lower(n) == std.text.lower(name) } }
+    true
 }
 
 /// Where a skill is when nothing says. Some repositories carry extra copies for other tools, so
@@ -217,8 +235,7 @@ priv fn check_one(p: Place, s: Skill, repo_dir: str, listing: str) -> Freshness 
         let .Some(moved) = moved_to(parse_tree(whole, ""), s.name) else { return .Unknown }
         theirs = parse_tree(whole, moved)
     }
-    let base = std.path.join(p.path, if s.shared { SHARED_DIR } else { CLAUDE_DIR })
-    let .Some(ours) = local_files(std.path.join(base, s.name)) else { return .Unknown }
+    let .Some(ours) = local_files(skill_dir(p, s)) else { return .Unknown }
     if same_files(ours, theirs) { .Current } else { .Outdated }
 }
 

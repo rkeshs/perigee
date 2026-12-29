@@ -1,0 +1,107 @@
+/// What someone has chosen in the app, which the command line tool goes by too.
+namespace perigee.core
+
+/// What's remembered between runs.
+@derive(Eq, std.Json)
+pub struct Settings {
+    /// Folders of projects, and projects added by themselves. One can be inside another.
+    folders: Vec<str> = []
+    /// The only folder, in files saved before there could be several.
+    folder: str = ""
+    /// Follow the system's light or dark mode, instead of `light`.
+    system: bool = true
+    light: bool = false
+    auto: bool = true
+    /// Projects the user doesn't want to see.
+    hidden: Vec<str> = []
+}
+
+/// Brings settings saved by an older version up to date.
+pub fn Settings.modern(s: Settings) -> Settings {
+    let out = s.clone()
+    if !s.folder.is_empty() { out.folder = ""; if !out.folders.contains(s.folder) { out.folders.push(s.folder.clone()) } }
+    out
+}
+
+priv fn settings_file(config: str) -> str { std.path.join(config, "perigee/settings.json") }
+
+pub fn load_settings(config: str) -> Option<Settings> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(settings_file(config)) ?? ""
+    if text.is_empty() { return .None }
+    match try std.json.decode<Settings>(text) { .Ok(s) => .Some(s.modern()), .Err(_) => .None }
+}
+
+pub fn save_settings(s: Settings, config: str) -> bool needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(std.path.join(config, "perigee"))
+    (try std.sys.write_text(settings_file(config), std.json.encode_pretty<Settings>(s))).is_ok()
+}
+
+/// A path as it's compared: on Windows, both kinds of slash mean the same.
+priv fn plain_path(p: str) -> str {
+    let out = if p.len() > 1 && (p.byte(1) == ':' || p.starts_with("\\\\")) { std.text.replace(p, "\\", "/") } else { p.clone() }
+    while out.len() > 1 && out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+pub fn same_path(a: str, b: str) -> bool { plain_path(a) == plain_path(b) }
+
+/// Whether `path` is `folder` or somewhere in it.
+pub fn inside(path: str, folder: str) -> bool {
+    let (p, f) = (plain_path(path), plain_path(folder))
+    p == f || p.starts_with(if f.ends_with("/") { f.clone() } else { "$f/" })
+}
+
+/// Adds a folder in which `found` are the projects. Folders inside it whose projects it finds too
+/// aren't needed any more. One that's there by itself, as it holds nothing yet, is kept.
+pub fn Settings.add_folder(mut s: Settings, folder: str, found: Vec<str>) {
+    let left: Vec<str> = []
+    for f in s.folders {
+        if same_path(f, folder) { return }
+        let covered = false
+        if inside(f, folder) { for p in found { if inside(p, f) { covered = true } } }
+        if !covered { left.push(f.clone()) }
+    }
+    left.push(folder.clone())
+    s.folders = move left
+}
+
+/// The projects a chosen folder stands for. One with none in it is taken for a project itself, so
+/// a new one can have its first skill.
+pub fn projects_of(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let found = find_projects(folder)
+    if found.is_empty() && there(folder) { [folder.clone()] } else { found }
+}
+
+/// Reads every place. With no folder chosen that's only the global skills.
+pub fn look(set: Settings, home: str, using: Vec<u64>) -> Vec<Place> needs { std.sys.Fs } {
+    let places: Vec<Place> = [read_global(home, using)]
+    let seen: Vec<str> = []
+    for f in set.folders {
+        for p in projects_of(f) {
+            // One folder can sit inside another.
+            let plain = plain_path(p)
+            if seen.contains(plain) || set.leaves_out(p) { continue }
+            seen.push(plain)
+            places.push(read_project(p, using))
+        }
+    }
+    places
+}
+
+pub fn Settings.leaves_out(s: Settings, project: str) -> bool {
+    for h in s.hidden { if same_path(h, project) { return true } }
+    false
+}
+
+/// Shows a project again after it was left out.
+pub fn Settings.let_in(mut s: Settings, project: str) {
+    let left: Vec<str> = []
+    for h in s.hidden { if !same_path(h, project) { left.push(h.clone()) } }
+    s.hidden = move left
+}
+
+/// The place for a project, if it's one of these.
+pub fn place_at(places: Vec<Place>, path: str) -> Option<u64> {
+    for i in 1..places.len() { if same_path(places[i].path, path) { return .Some(i) } }
+    .None
+}

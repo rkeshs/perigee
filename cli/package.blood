@@ -1,7 +1,7 @@
-/// `perigee`: prints what the app would show, for testing the core without a window.
+/// `perigee`: the app's work from a terminal, for people and their agents.
 Package {
     name: "perigee.cli"
-    version: "0.1.1"
+    version: "0.2.0"
     entry: "perigee.cli.main"
     deps: [Dep { name: "perigee.core", caps: [.Fs, .Process, .Env] }]
 }

@@ -29,7 +29,8 @@ pub enum Msg {
     UpdateAll
     RestoreShown
     RestoreIn(u64)
-    FixClaude
+    /// Links the shown skill for the agents that can't use it.
+    FixLinks
     AskRemove
     KeepGlobal
     Confirm
@@ -60,6 +61,13 @@ pub enum Msg {
     /// Shows the open file, or the skill's folder, in the system's own file browser.
     ShowFiles
     GetGit
+    /// Adds the command line tool, or takes it out.
+    AddTool
+    DropTool
+    /// The skill that tells agents about the command line tool.
+    AddGuide
+    DropGuide
+    Star
     /// Replaces Perigee with the newer version, or opens its page when this copy can't be replaced.
     Renew
     AskNewer
@@ -83,7 +91,9 @@ pub struct Row {
     at: Vec<u64> = []
     missing: Vec<u64> = []
     old: Vec<u64> = []
+    /// Where some agent can't use it, and which agents those are, as places in the core's `AGENTS`.
     hidden: Vec<u64> = []
+    shut_out: Vec<u64> = []
 }
 
 /// Work for the loop to hand to the background, in the order it was asked for.
@@ -104,6 +114,8 @@ pub enum Todo {
     Remove { name: str, places: Vec<u64> }
     Fix { name: str }
     Undo
+    Tool(ToolJob)
+    Star
     GetGit
     Renew(perigee.core.Release)
     AskNewer
@@ -124,7 +136,7 @@ pub enum Ask {
 /// How far a run through one or more skills has got.
 @derive(Eq)
 pub struct Progress {
-    verb: Verb
+    verb: perigee.core.Verb
     names: Vec<str>
     now: str = ""
     done: Vec<str> = []
@@ -150,22 +162,8 @@ pub struct Notice { text: str, bad: bool = false, undo: bool = false }
 @derive(Eq)
 pub struct Offer { folder: str, found: Vec<str>, off: Vec<str> = [] }
 
-/// What's remembered between runs.
-@derive(Eq, std.Json)
-pub struct Settings {
-    folders: Vec<str> = []
-    /// The only folder, in files saved before there could be several.
-    folder: str = ""
-    /// Follow the system's light or dark mode, instead of `light`.
-    system: bool = true
-    light: bool = false
-    auto: bool = true
-    /// Projects the user doesn't want to see.
-    hidden: Vec<str> = []
-}
-
 pub struct Model {
-    set: Settings = Settings {}
+    set: perigee.core.Settings = perigee.core.Settings {}
     places: Vec<perigee.core.Place> = []
     rows: Vec<Row> = []
     /// Out-of-date copies, as a place's path and a skill's name, so they outlive a rescan.
@@ -193,6 +191,11 @@ pub struct Model {
     asked: Option<bool> = .Some(true)
     /// Set once an answer came back and there was nothing newer.
     newest: bool = false
+    /// The agents used here that need links of their own, as places in the core's `AGENTS`.
+    using: Vec<u64> = []
+    /// Whether `perigee` works in a terminal, and whether that's being changed.
+    tool: perigee.core.Tool = .Unknown
+    tool_busy: bool = false
     /// Whether Git is on this computer, once that's been looked into.
     git: Option<bool> = .None
     /// The shown skill's files, and which skill and place they were read for.
@@ -221,44 +224,10 @@ pub struct Model {
     todo: Vec<Todo> = []
 }
 
-/// Brings settings saved by an older version up to date.
-pub fn Settings.modern(s: Settings) -> Settings {
-    let out = s.clone()
-    if !s.folder.is_empty() { out.add_folder(s.folder); out.folder = "" }
-    out
-}
-
-pub fn inside(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") || path.starts_with("$folder\\") }
-
-/// Adds a folder. One that's already covered changes nothing, and one that covers others
-/// replaces them.
-pub fn Settings.add_folder(mut s: Settings, folder: str) {
-    for f in s.folders { if inside(folder, f) { return } }
-    let left: Vec<str> = []
-    for f in s.folders { if !inside(f, folder) { left.push(f.clone()) } }
-    left.push(folder.clone())
-    s.folders = move left
-}
-
 priv fn row_for(mut rows: Vec<Row>, name: str) -> u64 {
     for i in 0..rows.len() { if rows[i].name == name { return i } }
     rows.push(Row { name: name.clone() })
     rows.len() - 1
-}
-
-/// Reads every place. With no folder chosen that's only the global skills.
-pub fn look(set: Settings, home: str) -> Vec<perigee.core.Place> needs { std.sys.Fs } {
-    let places: Vec<perigee.core.Place> = [perigee.core.read_global(home)]
-    let seen: Vec<str> = []
-    for f in set.folders {
-        for p in perigee.core.find_projects(f) {
-            // One folder can sit inside another.
-            if set.hidden.contains(p) || seen.contains(p) { continue }
-            seen.push(p.clone())
-            places.push(perigee.core.read_project(p))
-        }
-    }
-    places
 }
 
 /// Takes in a fresh look at the disk, and returns the projects that have gone since the last one.
@@ -291,7 +260,9 @@ pub fn Model.take(mut m: Model, move places: Vec<perigee.core.Place>) -> Vec<str
                 for (path, n) in m.stale { if n == s.name && path == places[pi].path { rows[i].old.push(pi) } }
             }
             if s.missing() { rows[i].missing.push(pi) }
-            if s.hidden_from_claude() { rows[i].hidden.push(pi) }
+            let lost = false
+            for a in places[pi].shut_out(s) { if m.using.contains(a) { lost = true; if !rows[i].shut_out.contains(a) { rows[i].shut_out.push(a) } } }
+            if lost { rows[i].hidden.push(pi) }
         }
     }
     // Global first, then the most used.
@@ -531,7 +502,7 @@ pub fn Model.behind(m: Model, r: Row) -> Vec<u64> {
 pub fn Model.can_download(m: Model) -> bool { m.git != .Some(false) }
 
 /// Where a skill's own button stands for one kind of change.
-pub fn Model.stage(m: Model, name: str, verb: Verb) -> Stage {
+pub fn Model.stage(m: Model, name: str, verb: perigee.core.Verb) -> Stage {
     if m.busy.is_empty() { return if m.can_download() || verb == .Remove || verb == .Fix { .Ready } else { .Blocked } }
     let .Some(p) = m.progress else { return .Blocked }
     if p.verb != verb || !p.names.contains(name) { return .Blocked }
@@ -539,7 +510,7 @@ pub fn Model.stage(m: Model, name: str, verb: Verb) -> Stage {
 }
 
 /// Whether there are several skills to get through, so it's worth saying how far along it is.
-pub fn Model.in_bulk(m: Model, verb: Verb) -> bool { if m.progress is .Some(p) { p.verb == verb && p.names.len() > 1 } else { false } }
+pub fn Model.in_bulk(m: Model, verb: perigee.core.Verb) -> bool { if m.progress is .Some(p) { p.verb == verb && p.names.len() > 1 } else { false } }
 
 /// "Updating 3 of 38".
 pub fn Model.doing(m: Model) -> str {
@@ -568,6 +539,7 @@ pub fn Model.act(mut m: Model, move msg: Msg) {
             m.reading = ""
             m.more = false
             m.find = ""
+            if t == .Settings { m.todo.push(.Tool(.Look)) }
             if t != .Discover { m.pick_first() }
             // Coming back shows what was there before, unless that was an error.
             else if m.hits.is_empty() { m.act(.Asked(m.query.clone())) }
@@ -659,7 +631,7 @@ pub fn Model.act(mut m: Model, move msg: Msg) {
             m.restoring = .Some(place)
             m.todo.push(.Restore { place, names })
         }
-        .FixClaude => { if m.free() { if m.shown() is .Some(i) { m.todo.push(.Fix { name: m.rows[i].name.clone() }) } } }
+        .FixLinks => { if m.free() { if m.shown() is .Some(i) { m.todo.push(.Fix { name: m.rows[i].name.clone() }) } } }
         .AskRemove => {
             let .Some(i) = m.shown() else { return }
             m.ask = .Some(.Remove { name: m.rows[i].name.clone(), keep: m.rows[i].at.contains(0) && m.rows[i].at.len() > 1 })
@@ -717,7 +689,7 @@ pub fn Model.act(mut m: Model, move msg: Msg) {
             let gone = m.set.folders[i].clone()
             m.set.folders = without(m.set.folders, gone)
             let left: Vec<str> = []
-            for h in m.set.hidden { if !inside(h, gone) { left.push(h.clone()) } }
+            for h in m.set.hidden { if !perigee.core.inside(h, gone) { left.push(h.clone()) } }
             m.set.hidden = move left
             m.say("${std.path.file_name(gone) ?? gone} isn't shown any more. Nothing in it was changed.", false, false)
             m.todo.push(.Save)
@@ -743,7 +715,7 @@ pub fn Model.act(mut m: Model, move msg: Msg) {
             if m.offer is .Some(o) { if o.off.len() == o.found.len() { return } }
             let taken = std.mem.replace(mut m.offer, .None)
             if move taken is .Some(o) {
-                m.set.add_folder(o.folder)
+                m.set.add_folder(o.folder, o.found)
                 let hidden: Vec<str> = []
                 for h in m.set.hidden { if !o.found.contains(h) { hidden.push(h.clone()) } }
                 for h in o.off { hidden.push(h.clone()) }
@@ -755,6 +727,15 @@ pub fn Model.act(mut m: Model, move msg: Msg) {
             }
         }
         .GetGit => m.todo.push(.GetGit)
+        .AddTool => { if !m.tool_busy { m.tool_busy = true; m.todo.push(.Tool(.Add)) } }
+        .DropTool => { if !m.tool_busy { m.tool_busy = true; m.todo.push(.Tool(.Drop)) } }
+        .AddGuide => {
+            if !m.free() || !m.can_download() { return }
+            if m.row(GUIDE) is .Some(i) { if m.rows[i].at.contains(0) { m.say("You already have a skill called $GUIDE.", true, false); return } }
+            m.todo.push(.Install { source: "rkeshs/perigee", name: GUIDE, path: "skills/perigee/SKILL.md", pin: "", places: [0] })
+        }
+        .DropGuide => { if m.free() && m.has_guide() { m.todo.push(.Remove { name: GUIDE, places: [0] }) } }
+        .Star => m.todo.push(.Star)
         .Renew => {
             let .Some(r) = m.fresh else { return }
             // Never in the middle of changing someone's skills.
@@ -767,3 +748,17 @@ pub fn Model.act(mut m: Model, move msg: Msg) {
 }
 
 pub const RENEWING: str = "Updating Perigee"
+
+/// The skill that teaches agents the command line tool. It lives in Perigee's own repository.
+pub const GUIDE: str = "perigee"
+
+pub fn Model.has_guide(m: Model) -> bool { if m.row(GUIDE) is .Some(i) { m.rows[i].at.contains(0) && m.rows[i].source == "rkeshs/perigee" } else { false } }
+
+@derive(Copy, Eq) pub enum ToolJob { Look, Add, Drop }
+
+/// The added folder a project comes from, when it wasn't added by itself.
+pub fn Model.from_folder(m: Model, project: str) -> Option<str> {
+    for f in m.set.folders { if perigee.core.same_path(project, f) { return .None } }
+    for f in m.set.folders { if perigee.core.inside(project, f) { return .Some(f.clone()) } }
+    .None
+}

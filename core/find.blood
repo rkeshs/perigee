@@ -98,10 +98,8 @@ pub fn about(h: Hit, cache: str) -> str needs { std.sys.Fs, std.sys.Process } {
     let path = h.path.clone()
     if path.is_empty() {
         let text = git(["-C", dir.clone(), "ls-tree", "-r", "-z", listing.clone()]) ?? ""
-        let files = parse_tree(text, "")
-        let folder = best_folder(files, h.name)
-        if folder.is_none() { folder = folder_named(dir, listing, files, h.name) }
-        path = match folder { .Some(f) => if f.is_empty() { "SKILL.md" } else { "$f/SKILL.md" }, .None => "SKILL.md" }
+        let .Some(f) = find_folder(dir, listing, parse_tree(text, ""), h.name, "") else { return "" }
+        path = if f.is_empty() { "SKILL.md" } else { "$f/SKILL.md" }
     }
     description_of(git(["-C", dir, "show", "$listing:$path"]) ?? "")
 }

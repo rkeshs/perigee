@@ -1,0 +1,91 @@
+/// The agents that don't read the shared folder, so each needs a link of its own.
+///
+/// Everyone else, such as Codex, Cursor and Gemini CLI, reads `.agents/skills`. To add an agent,
+/// add a line to `AGENTS`. The folders come from the `skills` tool's own list.
+namespace perigee.core
+
+/// The folder most agents read.
+pub const SHARED_DIR: str = ".agents/skills"
+
+@derive(Eq, Show)
+pub struct Agent {
+    name: str
+    /// Where it looks inside a project.
+    project: str
+    /// Where it looks in the home folder. Empty when it reads the shared one there.
+    global: str
+    /// The folder in the home folder that shows someone uses it.
+    sign: str
+}
+
+/// The best known come first, starting with Claude Code, whose place is `CLAUDE`. Eve is left out: it needs each skill rewritten
+/// for it, which a link can't do.
+pub const AGENTS: [Agent; 20] = [
+    Agent { name: "Claude Code", project: ".claude/skills", global: ".claude/skills", sign: ".claude" },
+    Agent { name: "Trae", project: ".trae/skills", global: ".trae/skills", sign: ".trae" },
+    Agent { name: "Trae CN", project: ".trae/skills", global: ".trae-cn/skills", sign: ".trae-cn" },
+    Agent { name: "CodeBuddy", project: ".codebuddy/skills", global: ".codebuddy/skills", sign: ".codebuddy" },
+    Agent { name: "Continue", project: ".continue/skills", global: ".continue/skills", sign: ".continue" },
+    Agent { name: "AdaL", project: ".adal/skills", global: ".adal/skills", sign: ".adal" },
+    Agent { name: "AiderDesk", project: ".aider-desk/skills", global: ".aider-desk/skills", sign: ".aider-desk" },
+    Agent { name: "AstrBot", project: "data/skills", global: ".astrbot/data/skills", sign: ".astrbot" },
+    Agent { name: "CodeArts Agent", project: ".codeartsdoer/skills", global: ".codeartsdoer/skills", sign: ".codeartsdoer" },
+    Agent { name: "Codemaker", project: ".codemaker/skills", global: ".codemaker/skills", sign: ".codemaker" },
+    Agent { name: "ForgeCode", project: ".forge/skills", global: "", sign: ".forge" },
+    Agent { name: "IBM Bob", project: ".bob/skills", global: ".bob/skills", sign: ".bob" },
+    Agent { name: "inference.sh", project: ".inferencesh/skills", global: ".inferencesh/skills", sign: ".inferencesh" },
+    Agent { name: "Jazz", project: ".jazz/skills", global: "", sign: ".jazz" },
+    Agent { name: "Kode", project: ".kode/skills", global: ".kode/skills", sign: ".kode" },
+    Agent { name: "Lingma", project: ".lingma/skills", global: ".lingma/skills", sign: ".lingma" },
+    Agent { name: "Moxby", project: ".moxby/skills", global: ".moxby/skills", sign: ".moxby" },
+    Agent { name: "Neovate", project: ".neovate/skills", global: ".neovate/skills", sign: ".neovate" },
+    Agent { name: "Terramind", project: ".terramind/skills", global: ".terramind/skills", sign: ".terramind" },
+    Agent { name: "Tinycloud", project: ".tinycloud/skills", global: ".tinycloud/skills", sign: ".tinycloud" },
+]
+
+pub const CLAUDE: u64 = 0
+
+/// Where agent `a` looks in this kind of place, or empty if the shared folder does.
+pub fn agent_dir(a: u64, global: bool) -> str { if global { AGENTS[a].global.clone() } else { AGENTS[a].project.clone() } }
+
+/// The agents someone uses, as places in `AGENTS`. A folder with nothing but `skills` in it
+/// doesn't count, since installing a skill can make one.
+pub fn agents_in_use(home: str) -> Vec<u64> needs { std.sys.Fs } {
+    let out: Vec<u64> = []
+    for a in 0..AGENTS.len() {
+        let used = a == CLAUDE && there(std.path.join(home, ".claude.json"))
+        for e in std.sys.Fs.list(std.path.join(home, AGENTS[a].sign)) ?? [] { if e.name != "skills" && e.name != ".DS_Store" { used = true } }
+        if used { out.push(a) }
+    }
+    out
+}
+
+/// The agents that need their own link in a place. Claude Code always gets one, so that a project
+/// works for a team that uses it.
+pub fn agents_for(path: str, global: bool, using: Vec<u64>) -> Vec<u64> needs { std.sys.Fs } {
+    let out: Vec<u64> = [CLAUDE]
+    for a in using {
+        if a == CLAUDE || agent_dir(a, global).is_empty() { continue }
+        // A plain folder name could be anyone's, so the project has to be that agent's own.
+        if !global && !AGENTS[a].project.starts_with(".") && !(there(std.path.join(path, "astrbot")) || there(std.path.join(path, "data/plugins"))) { continue }
+        out.push(a)
+    }
+    out
+}
+
+/// "Claude Code", "Claude Code and Trae", or "Claude Code, Kode and Trae".
+pub fn name_agents(agents: Vec<u64>) -> str {
+    let out = ""
+    for i in 0..agents.len() {
+        if i > 0 { out.push(if i + 1 == agents.len() { " and " } else { ", " }) }
+        out.push(AGENTS[agents[i]].name)
+    }
+    out
+}
+
+/// The way back from a skill in `dir` to the shared copy, such as `../../.agents/skills/tidy`.
+pub fn way_back(dir: str, name: str) -> str {
+    let up = ""
+    for _p in dir.split("/") { up.push("../") }
+    "$up$SHARED_DIR/$name"
+}

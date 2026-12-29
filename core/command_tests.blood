@@ -1,0 +1,66 @@
+namespace perigee.core
+
+priv fn mac(home: str) -> Setup { Setup { copy: .MacApp { path: "/Applications/Perigee.app" }, me: "/Applications/Perigee.app/Contents/MacOS/perigee", home: home.clone(), os: .MacOs } }
+
+test "the command is a link to the tool in the app, and only Perigee's own is replaced or removed" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        put("/Applications/Perigee.app/Contents/MacOS/perigee-cli", "x")?
+        let s = mac("/home")
+        assert tool_state(s) == .Absent
+        assert add_tool(s).is_ok() && tool_state(s) == .Installed
+        assert std.sys.Fs.read_link("/home/.local/bin/perigee")? == "/Applications/Perigee.app/Contents/MacOS/perigee-cli"
+        assert drop_tool(s).is_ok() && tool_state(s) == .Absent
+        put("/home/.local/bin/perigee", "someone else's")?
+        assert tool_state(s) == .Taken { path: "/home/.local/bin/perigee" }
+        assert add_tool(s).is_err() && drop_tool(s).is_err()
+        assert std.sys.Fs.read_text("/home/.local/bin/perigee")? == "someone else's"
+    }
+}
+
+test "a command left behind by a copy that moved is mended, but not by a copy built by hand" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        put("/Applications/Perigee.app/Contents/MacOS/perigee-cli", "x")?
+        std.sys.Fs.make_dir_all("/home/.local/bin")?
+        std.sys.Fs.symlink("/Users/me/Downloads/Perigee.app/Contents/MacOS/perigee-cli", "/home/.local/bin/perigee")?
+        let built = Setup { copy: .ByHand, ..mac("/home") }
+        mend_tool(built)
+        assert std.sys.Fs.read_link("/home/.local/bin/perigee")?.contains("Downloads")
+        mend_tool(mac("/home"))
+        assert std.sys.Fs.read_link("/home/.local/bin/perigee")? == "/Applications/Perigee.app/Contents/MacOS/perigee-cli"
+    }
+}
+
+test "it isn't offered from a disk image, or by a copy that came without it" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        assert tool_state(mac("/home")) is .Unavailable { .. }
+        put("/Volumes/Perigee/Perigee.app/Contents/MacOS/perigee-cli", "x")?
+        assert tool_state(Setup { copy: .ByHand, me: "/Volumes/Perigee/Perigee.app/Contents/MacOS/perigee", ..mac("/home") }) == .Unavailable { why: "Move Perigee to Applications first." }
+    }
+}
+
+test "adds its folder to the file the shell reads, once, and takes it out if nothing else is there" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        put("/Applications/Perigee.app/Contents/MacOS/perigee-cli", "x")?
+        put("/home/.zprofile", "export A=1")?
+        let s = Setup { shell: "/bin/zsh", ..mac("/home") }
+        assert add_tool(s).is_ok() && add_tool(s).is_ok()
+        assert std.sys.Fs.read_text("/home/.zprofile")? == "export A=1\nexport PATH=\"$$HOME/.local/bin:$$PATH\" # Added by Perigee\n"
+        assert drop_tool(s).is_ok()
+        assert std.sys.Fs.read_text("/home/.zprofile")? == "export A=1\n"
+    }
+}
+
+test "bash on a Mac keeps using the file it already reads" {
+    provide { std.sys.MemFs } {
+        put("/home/.profile", "x")?
+        let s = Setup { shell: "/bin/bash", ..mac("/home") }
+        assert shell_file(s) == .Some(("/home/.profile", PATH_LINE))
+        assert shell_file(Setup { os: .Linux, ..s }) == .Some(("/home/.bashrc", PATH_LINE))
+        assert shell_file(Setup { shell: "/usr/bin/tcsh", ..mac("/home") }).is_none()
+    }
+}
+
+test "quotes awkward folders" {
+    assert launcher("/home/o'neil/Perigee.AppImage").contains("exec '/home/o'\\''neil/Perigee.AppImage' cli \"$$@\"")
+    assert windows_script("C:\\Users\\O'Neil\\bin", "add").contains("$$dir = 'C:\\Users\\O''Neil\\bin'")
+}

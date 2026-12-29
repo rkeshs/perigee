@@ -1,0 +1,70 @@
+/// Changing skills one at a time, whether from the app or the command line, and remembering the
+/// last change so that either can take it back.
+namespace perigee.core
+
+/// The last change anyone made. Its number is when it was made.
+@derive(Eq, std.Json)
+pub struct Last { id: i64, what: str, steps: Vec<Step> }
+
+/// What's moved aside is kept for a week, so nothing older can be undone.
+pub const WEEK: i64 = 604_800_000_000_000
+
+priv fn last_file(base: str) -> str { std.path.join(base, "last-change.json") }
+
+/// Waits for whoever else is changing skills. `.None` if they take too long.
+pub fn take_turn(base: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs, std.sys.Clock } {
+    let _ = try std.sys.Fs.make_dir_all(base)
+    match try std.sys.Fs.lock_path_within(std.path.join(base, "changing.lock"), std.time.seconds(20)) { .Ok(l) => .Some(move l), .Err(_) => .None }
+}
+
+/// Remembers a change, and returns its number. Only call this in your turn.
+pub fn remember(base: str, what: str, c: Change) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    if c.steps.is_empty() { return 0 }
+    let id = std.sys.Clock.wall().ns
+    let saved = try std.sys.write_text(last_file(base), std.json.encode<Last>(Last { id, what: what.clone(), steps: c.steps.clone() }))
+    if saved.is_err() { forget(base); return 0 }
+    id
+}
+
+pub fn forget(base: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(last_file(base)) }
+
+pub fn last_change(base: str) -> Option<Last> needs { std.sys.Fs, std.sys.Clock } {
+    let text = std.sys.Fs.read_text(last_file(base)) ?? ""
+    if text.is_empty() { return .None }
+    let .Ok(l) = try std.json.decode<Last>(text) else { return .None }
+    if std.sys.Clock.wall().ns - l.id > WEEK { return .None }
+    .Some(l)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Undid {
+    All
+    /// Some files had changed again, so they were left alone.
+    Partly
+    Nothing
+    /// Something newer has been done since. Undoing past it could lose that.
+    MovedOn
+    /// Someone else is changing skills right now.
+    Busy
+}
+
+/// Takes back the last change, as long as it's still number `id`.
+pub fn undo_last(base: str, id: i64) -> Undid needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(turn) = take_turn(base) else { return .Busy }
+    let how: Undid = match last_change(base) {
+        .None => .Nothing
+        .Some(l) if l.id != id => .MovedOn
+        .Some(l) => { forget(base); if undo(Change { steps: l.steps.clone() }) { .All } else { .Partly } }
+    }
+    std.sys.Fs.Lock.release(move turn)
+    how
+}
+
+/// Clears out what earlier changes moved aside, once it's a week old.
+pub fn tidy(base: str) needs { std.sys.Fs, std.sys.Clock } {
+    let trash = std.path.join(base, "trash")
+    for e in std.sys.Fs.list(trash) ?? [] {
+        let made = std.num.parse_i64(e.name) ?? 0
+        if made > 0 && std.sys.Clock.wall().ns - made > WEEK { let _ = try std.sys.Fs.remove_tree(std.path.join(trash, e.name)) }
+    }
+}

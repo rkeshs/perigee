@@ -26,16 +26,16 @@ test "says who can see each skill" {
         put("/p/.agents/skills/hidden/SKILL.md", "x")?
         put("/p/.agents/skills/not-a-skill/readme.md", "x")?
         put("/p/skills-lock.json", r#"{"version":1,"skills":{"both":{"source":"a/b","skillPath":"skills/both/SKILL.md","computedHash":"h1"},"gone":{"source":"a/b"}}}"#)?
-        let p = read_project("/p")
+        let p = read_project("/p", [])
         assert p.name == "p"
         assert p.skills.len() == 3
         assert p.skills[0].name == "both"
-        assert !p.skills[0].hidden_from_claude()
+        assert p.shut_out(p.skills[0]).is_empty()
         assert p.skills[0].origin.hash == "h1"
         assert p.skills[1].name == "gone"
         assert p.skills[1].missing()
         assert p.skills[2].name == "hidden"
-        assert p.skills[2].hidden_from_claude()
+        assert p.shut_out(p.skills[2]) == [CLAUDE]
         assert !p.skills[2].origin.listed
     }
 }
@@ -44,7 +44,7 @@ test "a damaged lock file doesn't hide the skills on disk" {
     provide { std.sys.MemFs } {
         put("/p/.agents/skills/a/SKILL.md", "x")?
         put("/p/skills-lock.json", "{ broken")?
-        assert read_project("/p").skills.len() == 1
+        assert read_project("/p", []).skills.len() == 1
     }
 }
 

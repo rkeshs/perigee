@@ -46,7 +46,8 @@ pub struct Icons {
     plus: ui.ImageId = ui.ImageId.none(), alert: ui.ImageId = ui.ImageId.none(), check: ui.ImageId = ui.ImageId.none()
     trash: ui.ImageId = ui.ImageId.none(), x: ui.ImageId = ui.ImageId.none(), back: ui.ImageId = ui.ImageId.none()
     claude: ui.ImageId = ui.ImageId.none(), codex: ui.ImageId = ui.ImageId.none(), opencode: ui.ImageId = ui.ImageId.none()
-    cursor: ui.ImageId = ui.ImageId.none(), gemini: ui.ImageId = ui.ImageId.none()
+    cursor: ui.ImageId = ui.ImageId.none(), gemini: ui.ImageId = ui.ImageId.none(), trae: ui.ImageId = ui.ImageId.none()
+    codebuddy: ui.ImageId = ui.ImageId.none(), star: ui.ImageId = ui.ImageId.none(), terminal: ui.ImageId = ui.ImageId.none()
 }
 
 @derive(Copy)
@@ -69,7 +70,7 @@ pub struct Scene {
     top: f32
     mac: bool
     /// Agents found on this computer, for the first run.
-    agents: Vec<u64>
+    agents: Vec<str>
     likely: Option<(str, u64)>
     /// What this system calls showing a file in its file browser.
     reveal: str
@@ -192,6 +193,24 @@ pub fn face(mut v: ui.View<Msg>, key: str, source: str, name: str, size: f32, s:
     }
     let tile = v.style(ui.Style { bg: .Some(s.look.tile), radius: size * 0.24, border_w: 0.5, border: .Some(s.look.tile_line) })
     let t = txt(mut v, size * 0.44, ui.FACE_SEMIBOLD, s.look.t2)
+    v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: tile }) { mut v => v.text("t", std.text.ascii_upper_str(name[0..1].clone()), t) }
+}
+
+/// An agent's logo, or its first letter when there's no logo for it.
+pub fn agent_logo(mut v: ui.View<Msg>, key: str, name: str, size: f32, i: Icons, l: Look) {
+    let image = match name {
+        "Claude Code" => i.claude
+        "Codex" => i.codex
+        "OpenCode" => i.opencode
+        "Cursor" => i.cursor
+        "Gemini CLI" => i.gemini
+        "Trae" | "Trae CN" => i.trae
+        "CodeBuddy" => i.codebuddy
+        _ => ui.ImageId.none()
+    }
+    if !image.is_none() { icon(mut v, key, image, size, 1.0); return }
+    let tile = v.style(ui.Style { bg: .Some(l.tile), radius: size * 0.24, border_w: 0.5, border: .Some(l.tile_line) })
+    let t = txt(mut v, size * 0.6, ui.FACE_SEMIBOLD, l.t2)
     v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: tile }) { mut v => v.text("t", std.text.ascii_upper_str(name[0..1].clone()), t) }
 }
 

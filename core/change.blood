@@ -5,7 +5,7 @@
 /// partway.
 namespace perigee.core
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub enum Step {
     Moved { from: str, to: str }
     Made { path: str }
@@ -30,15 +30,18 @@ pub enum Problem {
     BadLock { path: str }
     /// A file couldn't be read or written.
     Files { path: str }
+    /// The app or the command line tool is in the middle of another change.
+    Busy
 }
 
 pub fn Problem.message(p: Problem) -> str {
     match p {
         .NoGit => "Install Git, then try again."
         .Unreachable { source } => "Couldn't reach $source. Check your connection, then try again."
-        .NoSuchSkill { name } => "$name isn't in that repository any more."
+        .NoSuchSkill { name } => "$name isn't in that repository."
         .Refused { what } => "\"$what\" isn't a name Perigee can use safely."
         .BadLock { path } => "$path is damaged. Fix or delete it, then try again."
+        .Busy => "Perigee is changing other skills right now. Try again in a moment."
         .Files { path } => "Couldn't change $path. Check that you're allowed to, then try again."
     }
 }

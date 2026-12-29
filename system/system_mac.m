@@ -32,7 +32,7 @@ int32_t perigee_choose_folder(const uint8_t *from, size_t from_len, uint8_t *out
         NSOpenPanel *panel = [NSOpenPanel openPanel];
         panel.canChooseFiles = NO;
         panel.canChooseDirectories = YES;
-        panel.message = @"Choose your projects folder";
+        panel.message = @"Choose a project, or the folder you keep your projects in";
         panel.prompt = @"Use this folder";
         NSString *start = text(from, from_len);
         if (start.length > 0) panel.directoryURL = [NSURL fileURLWithPath:start isDirectory:YES];

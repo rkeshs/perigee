@@ -1,18 +1,14 @@
 /// Finding projects and the skills inside them.
 namespace perigee.core
 
-/// The folder most agents read, and the one only Claude Code reads.
-pub const SHARED_DIR: str = ".agents/skills"
-pub const CLAUDE_DIR: str = ".claude/skills"
-
 /// One skill in one place: the user's home folder or a project.
 @derive(Eq, Show)
 pub struct Skill {
     name: str
     /// In the shared folder.
     shared: bool = false
-    /// In Claude Code's own folder.
-    claude: bool = false
+    /// The agents with it in their own folder, as places in `AGENTS`.
+    own: Vec<u64> = []
     /// Where the lock file says it came from. Empty for a skill someone wrote here.
     origin: Origin = Origin {}
 }
@@ -36,15 +32,26 @@ pub struct Place {
     name: str
     path: str
     skills: Vec<Skill>
+    /// The home folder, whose skills every project can use.
+    global: bool = false
+    /// The agents that need a link of their own here.
+    agents: Vec<u64> = [CLAUDE]
 }
 
-pub fn Skill.on_disk(s: Skill) -> bool { s.shared || s.claude }
+pub fn Skill.on_disk(s: Skill) -> bool { s.shared || !s.own.is_empty() }
 
 /// Listed by the project, but not on this computer.
 pub fn Skill.missing(s: Skill) -> bool { s.origin.listed && !s.on_disk() }
 
-/// Other agents have it, and Claude Code doesn't.
-pub fn Skill.hidden_from_claude(s: Skill) -> bool { s.shared && !s.claude }
+/// The agents here that can't use it, though it's in the shared folder.
+pub fn Place.shut_out(p: Place, s: Skill) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if s.shared { for a in p.agents { if !s.own.contains(a) { out.push(a) } } }
+    out
+}
+
+/// The folder a skill is in, inside its place.
+pub fn Skill.dir(s: Skill, global: bool) -> str { if s.shared || s.own.is_empty() { SHARED_DIR.clone() } else { agent_dir(s.own[0], global) } }
 
 /// Folders that never hold a project of the user's own, and can be huge.
 priv fn skipped(name: str) -> bool {
@@ -56,7 +63,7 @@ priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) 
 /// A folder with a Git repository or skills of its own.
 pub fn is_project(dir: str) -> bool needs { std.sys.Fs } {
     there(std.path.join(dir, ".git")) || there(std.path.join(dir, "skills-lock.json"))
-        || holds_skills(std.path.join(dir, SHARED_DIR)) || holds_skills(std.path.join(dir, CLAUDE_DIR))
+        || holds_skills(std.path.join(dir, SHARED_DIR)) || holds_skills(std.path.join(dir, AGENTS[CLAUDE].project))
 }
 
 /// Tools leave empty skill folders behind, and those don't make a project.
@@ -106,21 +113,22 @@ priv fn slot(mut skills: Vec<Skill>, name: str) -> u64 {
     skills.len() - 1
 }
 
-/// Everything in one place. `lock` is the lock file's path.
-pub fn read_place(name: str, path: str, lock: str) -> Place needs { std.sys.Fs } {
+/// Everything in one place. `lock` is the lock file's path, and `using` the agents in use.
+pub fn read_place(name: str, path: str, lock: str, global: bool, using: Vec<u64>) -> Place needs { std.sys.Fs } {
     let skills: Vec<Skill> = []
+    let agents = agents_for(path, global, using)
     for n in names_in(std.path.join(path, SHARED_DIR)) { let i = slot(mut skills, n); skills[i].shared = true }
-    for n in names_in(std.path.join(path, CLAUDE_DIR)) { let i = slot(mut skills, n); skills[i].claude = true }
+    for a in agents { for n in names_in(std.path.join(path, agent_dir(a, global))) { let i = slot(mut skills, n); skills[i].own.push(a) } }
     for (n, origin) in move read_lock(lock) { let i = slot(mut skills, n); skills[i].origin = move origin }
     skills.sort_by({ (a: Skill, b: Skill) -> Ordering => a.name.cmp(b.name) })
-    Place { name: name.clone(), path: path.clone(), skills }
+    Place { name: name.clone(), path: path.clone(), skills, global, agents }
 }
 
-pub fn read_project(path: str) -> Place needs { std.sys.Fs } {
-    read_place(std.path.file_name(path) ?? path.clone(), path, std.path.join(path, "skills-lock.json"))
+pub fn read_project(path: str, using: Vec<u64>) -> Place needs { std.sys.Fs } {
+    read_place(std.path.file_name(path) ?? path.clone(), path, std.path.join(path, "skills-lock.json"), false, using)
 }
 
 /// The skills every project can use.
-pub fn read_global(home: str) -> Place needs { std.sys.Fs } {
-    read_place("Global", home, std.path.join(home, ".agents/.skill-lock.json"))
+pub fn read_global(home: str, using: Vec<u64>) -> Place needs { std.sys.Fs } {
+    read_place("Global", home, std.path.join(home, ".agents/.skill-lock.json"), true, using)
 }

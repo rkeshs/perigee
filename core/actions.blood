@@ -3,7 +3,12 @@ namespace perigee.core
 
 /// Where a change happens: the home folder, for every project, or one project.
 @derive(Eq, Show)
-pub struct Target { path: str, global: bool }
+pub struct Target {
+    path: str
+    global: bool
+    /// The agents that need a link of their own here.
+    agents: Vec<u64> = [CLAUDE]
+}
 
 /// Which skill to fetch. `hint` is its `SKILL.md` in the repository, when that's known.
 @derive(Eq, Show)
@@ -19,11 +24,22 @@ pub struct Dirs {
 }
 
 /// The folder holding a skill's files.
-pub fn skill_dir(p: Place, s: Skill) -> str { std.path.join(std.path.join(p.path, if s.shared { SHARED_DIR } else { CLAUDE_DIR }), s.name) }
+pub fn skill_dir(p: Place, s: Skill) -> str { std.path.join(std.path.join(p.path, s.dir(p.global)), s.name) }
 
-pub fn Place.target(p: Place, global: bool) -> Target { Target { path: p.path.clone(), global } }
+pub fn Place.target(p: Place) -> Target { Target { path: p.path.clone(), global: p.global, agents: p.agents.clone() } }
 priv fn Target.shared(t: Target, name: str) -> str { std.path.join(std.path.join(t.path, SHARED_DIR), name) }
-priv fn Target.claude(t: Target, name: str) -> str { std.path.join(std.path.join(t.path, CLAUDE_DIR), name) }
+
+/// Where each agent here looks for a skill, with the folder that's in. Two agents can share one.
+priv fn Target.own(t: Target, name: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for a in t.agents {
+        let dir = agent_dir(a, t.global)
+        if dir.is_empty() { continue }
+        let spot = (std.path.join(std.path.join(t.path, dir), name), dir)
+        if !out.contains(spot) { out.push(move spot) }
+    }
+    out
+}
 priv fn Target.lock(t: Target) -> str { std.path.join(t.path, if t.global { ".agents/.skill-lock.json" } else { "skills-lock.json" }) }
 
 /// A skill's files, fetched and ready to copy.
@@ -40,13 +56,7 @@ priv fn fetch(w: Wanted, dirs: Dirs) -> Fetched needs { std.sys.Fs, std.sys.Proc
     let .Some(listing) = known ?? fetch_listing(dir, w.pin) else { fail away.clone() }
     let .Some(whole) = git(["-C", dir.clone(), "ls-tree", "-r", "-z", listing.clone()]) else { fail away.clone() }
     let all = parse_tree(whole, "")
-    let folder: Option<str> = .None
-    if skill_folder(w.hint) is .Some(f) { if !parse_tree(whole, f).is_empty() { folder = .Some(f) } }
-    if folder.is_none() { folder = if w.hint.is_empty() { best_folder(all, w.name) } else { moved_to(all, w.name) } }
-    if folder.is_none() { folder = folder_named(dir, listing, all, w.name) }
-    // A repository that is one skill keeps it at the top.
-    if folder.is_none() { for f in all { if f.path == "SKILL.md" { folder = .Some("") } } }
-    let .Some(at) = folder else { fail .NoSuchSkill { name: w.name.clone() } }
+    let .Some(at) = find_folder(dir, listing, all, w.name, w.hint) else { fail .NoSuchSkill { name: w.name.clone() } }
     let shas: Vec<str> = []
     for f in parse_tree(whole, at) { shas.push(f.sha.clone()) }
     if shas.len() > 1 { bring(dir, shas) }
@@ -149,11 +159,13 @@ pub fn install(targets: Vec<Target>, w: Wanted, dirs: Dirs) -> Change needs { st
 priv fn put_everywhere(mut c: Change, targets: Vec<Target>, w: Wanted, got: Fetched, dirs: Dirs) needs { std.sys.Fs, std.sys.Clock } fails { Problem } {
     for t in targets {
         let shared = t.shared(w.name)
-        let claude = t.claude(w.name)
-        c.set_aside(claude, dirs.trash)?
         c.set_aside(shared, dirs.trash)?
+        for (path, _) in t.own(w.name) { c.set_aside(path, dirs.trash)? }
         c.place_copy(got.files, shared)?
-        c.place_link(shared, "../../$SHARED_DIR/${w.name}", claude)?
+        for (path, dir) in t.own(w.name) {
+            // The agent's whole folder can be a link to the shared one, so it has the skill already.
+            if kind_at(path).is_none() { c.place_link(shared, way_back(dir, w.name), path)? }
+        }
         record(mut c, t, w, got, shared)?
     }
 }
@@ -171,7 +183,9 @@ pub fn update(targets: Vec<Target>, w: Wanted, dirs: Dirs) -> Change needs { std
 priv fn swap_everywhere(mut c: Change, targets: Vec<Target>, w: Wanted, got: Fetched, dirs: Dirs) needs { std.sys.Fs, std.sys.Clock } fails { Problem } {
     for t in targets {
         let kept = ""
-        for path in [t.shared(w.name), t.claude(w.name)] {
+        let paths: Vec<str> = [t.shared(w.name)]
+        for (path, _) in t.own(w.name) { paths.push(path.clone()) }
+        for path in paths {
             // A link follows the copy it points at.
             if kind_at(path) != .Some(.Dir) { continue }
             c.set_aside(path, dirs.trash)?
@@ -192,27 +206,42 @@ pub fn remove(targets: Vec<Target>, name: str, dirs: Dirs) -> Change needs { std
 
 priv fn remove_everywhere(mut c: Change, targets: Vec<Target>, name: str, dirs: Dirs) needs { std.sys.Fs } fails { Problem } {
     for t in targets {
-        c.set_aside(t.claude(name), dirs.trash)?
+        // Links for agents that aren't in use any more would be left pointing at nothing.
+        for a in 0..AGENTS.len() {
+            let dir = agent_dir(a, t.global)
+            if dir.is_empty() || t.agents.contains(a) { continue }
+            let path = std.path.join(std.path.join(t.path, dir), name)
+            if kind_at(path) == .Some(.Symlink) && std.text.replace(std.sys.Fs.read_link(path) ?? "", "\\", "/").ends_with("$SHARED_DIR/$name") { c.set_aside(path, dirs.trash)? }
+        }
+        for (path, _) in t.own(name) { c.set_aside(path, dirs.trash)? }
         c.set_aside(t.shared(name), dirs.trash)?
         relock(mut c, t, name, .None)?
     }
 }
 
-/// Lets Claude Code see a skill the other agents already have.
-pub fn show_claude(targets: Vec<Target>, name: str) -> Change needs { std.sys.Fs } fails { Problem } {
+/// Gives each agent here a link to a skill that's in the shared folder.
+pub fn link_agents(targets: Vec<Target>, name: str, dirs: Dirs) -> Change needs { std.sys.Fs } fails { Problem } {
     if !plain(name) { fail .Refused { what: name.clone() } }
     let c = Change {}
-    for t in targets {
-        if kind_at(t.claude(name)).is_some() { continue }
-        all_or_nothing(mut c, try c.place_link(t.shared(name), "../../$SHARED_DIR/$name", t.claude(name)))?
-    }
+    all_or_nothing(mut c, try link_everywhere(mut c, targets, name, dirs))?
     c
+}
+
+priv fn link_everywhere(mut c: Change, targets: Vec<Target>, name: str, dirs: Dirs) needs { std.sys.Fs } fails { Problem } {
+    for t in targets {
+        for (path, dir) in t.own(name) {
+            if there(std.path.join(path, "SKILL.md")) { continue }
+            // What's here is a link to something that's gone.
+            c.set_aside(path, dirs.trash)?
+            c.place_link(t.shared(name), way_back(dir, name), path)?
+        }
+    }
 }
 
 /// Whether someone has changed a skill since it was installed. `.None` when there's no telling.
 pub fn edited(t: Target, s: Skill) -> Option<bool> needs { std.sys.Fs } {
     if s.origin.hash.is_empty() { return .None }
-    let dir = if s.shared { t.shared(s.name) } else { t.claude(s.name) }
+    let dir = std.path.join(std.path.join(t.path, s.dir(t.global)), s.name)
     if t.global { return match tree_sha(dir, 0) { .Some(h) => .Some(std.enc.hex_str(h) != s.origin.hash), .None => .None } }
     let version = lock_version(std.sys.Fs.read_text(t.lock()) ?? "")
     match project_hash(dir, version) { .Some(h) => .Some(h != s.origin.hash), .None => .None }
@@ -249,4 +278,41 @@ priv fn git_object(kind: str, bytes: [u8]) -> [u8; 20] {
     let b = std.bytes.Bytes.with_capacity(bytes.len() + 24)
     b.push_str("$kind "); b.push_u64(bytes.len()); b.push_byte(0); b.push_bytes(bytes)
     std.crypto.sha1(b.view_of())
+}
+
+@derive(Copy, Eq) pub enum Verb { Install, Update, Remove, Fix }
+
+pub fn Verb.past(v: Verb) -> str { match v { .Install => "Restored", .Update => "Updated", .Remove => "Removed", .Fix => "Fixed" } }
+
+/// One skill and the places to change it in.
+@derive(Eq)
+pub struct Item { targets: Vec<Target>, want: Wanted }
+
+pub fn carry_out(verb: Verb, it: Item, dirs: Dirs) -> Change needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem } {
+    match verb {
+        .Install => install(it.targets, it.want, dirs)?
+        .Update => update(it.targets, it.want, dirs)?
+        .Remove => remove(it.targets, it.want.name, dirs)?
+        .Fix => link_agents(it.targets, it.want.name, dirs)?
+    }
+}
+
+/// The skill's own record in a place.
+pub fn Place.skill(p: Place, name: str) -> Option<Skill> {
+    for s in p.skills { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+/// One item for each version a skill is pinned to, since those need different files.
+pub fn items_for(places: Vec<Place>, name: str, at: Vec<u64>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for p in at {
+        let .Some(s) = places[p].skill(name) else { continue }
+        if s.origin.source.is_empty() { continue }
+        let w = Wanted { source: s.origin.source.clone(), name: name.clone(), hint: s.origin.path.clone(), pin: s.origin.pinned.clone() }
+        let found = false
+        for i in 0..out.len() { if out[i].want == w { out[i].targets.push(places[p].target()); found = true } }
+        if !found { out.push(Item { targets: [places[p].target()], want: w }) }
+    }
+    out
 }

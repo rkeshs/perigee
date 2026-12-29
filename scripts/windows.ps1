@@ -7,6 +7,11 @@ Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $out | Out-Null
 blood build perigee.app.main -o "$out/Perigee.exe"
 if ($LASTEXITCODE) { exit 1 }
+# The command line tool has a folder of its own, which its Settings page adds to Path. Windows
+# doesn't tell perigee.exe from Perigee.exe, so they can't share one.
+New-Item -ItemType Directory -Force "$out/bin" | Out-Null
+blood build perigee.cli.main -o "$out/bin/perigee.exe"
+if ($LASTEXITCODE) { exit 1 }
 Copy-Item -Recurse app/assets "$out/assets"
 Copy-Item LICENSE, THIRD-PARTY-NOTICES.md $out
 # The icon and the details Explorer shows.

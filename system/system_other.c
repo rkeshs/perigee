@@ -44,7 +44,7 @@ int32_t perigee_choose_folder(const uint8_t *from, size_t from_len, uint8_t *out
         DWORD how = 0;
         IFileOpenDialog_GetOptions(d, &how);
         IFileOpenDialog_SetOptions(d, how | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-        IFileOpenDialog_SetTitle(d, L"Choose your projects folder");
+        IFileOpenDialog_SetTitle(d, L"Choose a project, or the folder you keep your projects in");
         IFileOpenDialog_SetOkButtonLabel(d, L"Use this folder");
         wchar_t *start = wide(from, from_len, 1);
         IShellItem *item = NULL;

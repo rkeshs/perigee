@@ -5,6 +5,8 @@ const FIND: str = "find"
 
 const ASK: str = "ask"
 
+const ADD: str = "Add a project or folder"
+
 /// The search box on the open page. Discover's is a different one, with its own words.
 pub fn search_id(t: Tab) -> ui.Id { ui.key("root").child("window").child("main").child("bar").child("box").child(if t == .Discover { ASK } else { FIND }) }
 
@@ -81,8 +83,8 @@ priv fn sidebar(m: Model, s: Scene, mut v: ui.View<Msg>) {
             }
             if m.places.len() < 2 {
                 v.col("none", ui.Box { h: .Fill, pad: ui.Insets.xy(9.0, 4.0), gap: 12.0 }) { mut v =>
-                    v.text("t", if m.set.folders.is_empty() { "Choose the folder you keep your projects in." } else { "No projects found. Try another folder." }, quiet)
-                    button(mut v, "b", "Add a folder", .Plain, s, .AddProjects)
+                    v.text("t", if m.set.folders.is_empty() { "Choose the folder you keep your projects in, or a single project." } else { "No projects found. Try another folder." }, quiet)
+                    button(mut v, "b", ADD, .Plain, s, .AddProjects)
                 }
             } else {
                 v.stack("fading", ui.Box { h: .Fill }) { mut v =>
@@ -231,6 +233,30 @@ priv fn middle(mut v: ui.View<Msg>, busy: bool, title: str, text: str, action: s
         v.text("t", title, big)
         if !text.is_empty() { v.text("s", text, sub) }
         if !action.is_empty() { gap(mut v, "ag", 6.0); button(mut v, "b", action, .Plain, s, move msg) }
+    }
+}
+
+/// The agents that can't use a skill, with one button that links them all.
+priv fn shut_out_card(m: Model, r: Row, kind: Kind, stage: Stage, s: Scene, mut v: ui.View<Msg>) {
+    let st = card(mut v, s)
+    let strong = txt(mut v, 13.0, ui.FACE_SEMIBOLD, s.look.t1)
+    let sub = txt(mut v, 13.0, ui.FACE_REGULAR, s.look.t2)
+    let n = r.shut_out.len()
+    let title = "${perigee.core.name_agents(r.shut_out)} can't use it"
+    v.col("warn", ui.Box { style: st, pad: ui.Insets { left: 14.0, top: 12.0, right: 12.0, bottom: 14.0 }, gap: 8.0 }) { mut v =>
+        v.row("top", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+            // The last one of five is still a logo, since "+1" would take its room anyway.
+            let shown = if n > 5 { 4 } else { n }
+            for i in 0..shown { agent_logo(mut v, "a$i", perigee.core.AGENTS[r.shut_out[i]].name, 18.0, s.icons, s.look) }
+            if n > shown { v.text("more", "+${n - shown}", sub) }
+            // One agent's name fits beside its logo. More go on a line of their own.
+            if n == 1 { v.text("t", title, strong) }
+            v.space()
+            action(mut v, "b", "Fix", "Fixed", kind, stage, s, .FixLinks)
+        }
+        if n > 1 { v.text("t", title, strong) }
+        let where = m.name_places(r.hidden)
+        v.text("s", if n == 1 && r.hidden.len() == 1 { "Its link is missing in $where. Fix adds it." } else { "Their links are missing in $where. Fix adds them." }, sub)
     }
 }
 
@@ -535,7 +561,7 @@ priv fn details(m: Model, s: Scene, mut v: ui.View<Msg>) {
         }
         if !r.hidden.is_empty() {
             gap(mut v, "g3", if scope.is_empty() { 18.0 } else { 10.0 })
-            callout(mut v, "warn", s.icons.alert, "Claude Code can't see it", "It's hidden in ${m.name_places(r.hidden)}.", "Fix", "Fixed", if scope.is_empty() { .Main } else { .Plain }, m.stage(name, .Fix), s, .FixClaude)
+            shut_out_card(m, r, if scope.is_empty() { .Main } else { .Plain }, m.stage(name, .Fix), s, mut v)
         }
         gap(mut v, "g4", 24.0)
         v.text("where", if here { "Where it's installed" } else { "Install in" }, head)
@@ -577,21 +603,22 @@ priv fn settings(m: Model, s: Scene, mut v: ui.View<Msg>) {
             let st = card(mut v, s)
             v.text("t", "Settings", title)
             gap(mut v, "a0", 22.0)
-            v.text("h1", "Project folders", head)
+            v.text("h1", "Projects and folders", head)
             gap(mut v, "a1", 8.0)
             v.col("c1", ui.Box { style: st }) { mut v =>
                 for i in 0..m.set.folders.len() {
                     let f = m.set.folders[i]
                     let on: u64 = 0
                     let off: u64 = 0
-                    for p in 1..m.places.len() { if inside(m.places[p].path, f) { on += 1 } }
-                    for p in m.set.hidden { if inside(p, f) { off += 1 } }
+                    let itself = false
+                    for p in 1..m.places.len() { if perigee.core.inside(m.places[p].path, f) { on += 1; if perigee.core.same_path(m.places[p].path, f) { itself = true } } }
+                    for p in m.set.hidden { if perigee.core.inside(p, f) { off += 1 } }
                     v.row(f, ui.Box { pad: ui.Insets.xy(14.0, 10.0), gap: 8.0, align: .Center }) { mut v =>
                         v.col("w", ui.Box { gap: 2.0 }) { mut v =>
                             line(mut v, "a", short_path(f, s.home), 17.0, item)
-                            v.text("b", "${count(on, "project", "projects")}${if off == 0 { "" } else { ", $off left out" }}", sub)
+                            v.text("b", if itself && on == 1 && off == 0 { "One project" } else { "${count(on, "project", "projects")}${if off == 0 { "" } else { ", $off left out" }}" }, sub)
                         }
-                        button(mut v, "p", "Choose projects", .Plain, s, .ChooseProjects(i))
+                        if !(itself && on == 1 && off == 0) { button(mut v, "p", "Choose projects", .Plain, s, .ChooseProjects(i)) }
                         icon_button(mut v, "x", s.icons.x, true, s, .RemoveFolder(i))
                     }
                     hairline(mut v, "r$i", s)
@@ -600,7 +627,7 @@ priv fn settings(m: Model, s: Scene, mut v: ui.View<Msg>) {
                 v.row("add", ui.Box { h: .Fixed(42.0), gap: 10.0, align: .Center, style: hover }) { mut v =>
                     v.on_click(.AddProjects)
                     icon(mut v, "i", s.icons.folder_plus, 16.0, 0.7)
-                    v.text("t", if m.set.folders.is_empty() { "Add a folder" } else { "Add another folder" }, item)
+                    v.text("t", ADD, item)
                 }
             }
             gap(mut v, "a2", 22.0)
@@ -647,7 +674,17 @@ priv fn settings(m: Model, s: Scene, mut v: ui.View<Msg>) {
                     else if m.fresh is .Some(r) { if r.url.is_empty() { button(mut v, "go", "See what's new", .Main, s, .Renew) } else if m.busy.is_empty() { button(mut v, "go", "Update and restart", .Main, s, .Renew) } else { still_button(mut v, "go", "Update and restart", l) } }
                     else { button(mut v, "ask", "Check now", .Plain, s, .AskNewer) }
                 }
+                hairline(mut v, "sr", s)
+                v.row("star", ui.Box { pad: ui.Insets.xy(14.0, 10.0), gap: 12.0, align: .Center }) { mut v =>
+                    icon(mut v, "i", s.icons.star, 16.0, 0.7)
+                    v.col("w", ui.Box { gap: 2.0 }) { mut v => v.text("a", "Like Perigee?", item); v.text("b", "A star helps other people find it", sub) }
+                    button(mut v, "go", "Star on GitHub", .Plain, s, .Star)
+                }
             }
+            gap(mut v, "t0", 22.0)
+            v.text("h8", "Command line", head)
+            gap(mut v, "t1", 8.0)
+            v.col("c8", ui.Box { style: st }) { mut v => command_rows(m, s, mut v) }
             gap(mut v, "b0", 22.0)
             v.text("h5", "About the name", head)
             gap(mut v, "b1", 8.0)
@@ -656,6 +693,44 @@ priv fn settings(m: Model, s: Scene, mut v: ui.View<Msg>) {
                 v.col("w", ui.Box { gap: 3.0 }) { mut v => v.text("m", MEANING, item); v.text("p", PROMISE, sub) }
             }
         }
+    }
+}
+
+/// The command line tool, and the skill that tells agents how to use it.
+priv fn command_rows(m: Model, s: Scene, mut v: ui.View<Msg>) {
+    let l = s.look
+    let item = txt(mut v, 13.0, ui.FACE_REGULAR, l.t1)
+    let sub = txt(mut v, 12.0, ui.FACE_REGULAR, l.t2)
+    let ready = m.tool == .Installed || m.tool == .Packaged
+    v.row("tool", ui.Box { pad: ui.Insets.xy(14.0, 10.0), gap: 12.0, align: .Center }) { mut v =>
+        icon(mut v, "i", s.icons.terminal, 16.0, 0.7)
+        v.col("w", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("a", "Command line tool", item)
+            v.text("b", match m.tool {
+                .Unknown => "Looking for it"
+                .Absent => "For looking after skills from a terminal"
+                .Installed => "Type perigee in a terminal"
+                .Packaged => "It came with the package. Type perigee in a terminal"
+                .Unavailable { why } => why.clone()
+                .Taken { path } => "Another program is at ${short_path(path, s.home)}"
+            }, sub)
+        }
+        if m.tool_busy || m.tool == .Unknown { v.row("l", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v => loader(mut v, "l", 16.0, l) } }
+        else {
+            if ready { icon(mut v, "ok", s.icons.check, 15.0, 0.8); v.text("f", "Installed", item) }
+            if m.tool == .Installed { button(mut v, "no", "Uninstall", .Plain, s, .DropTool) }
+            if m.tool == .Absent { button(mut v, "go", "Install", .Main, s, .AddTool) }
+        }
+    }
+    let has = m.has_guide()
+    if !ready && !has { return }
+    hairline(mut v, "gr", s)
+    v.row("guide", ui.Box { pad: ui.Insets.xy(14.0, 10.0), gap: 12.0, align: .Center }) { mut v =>
+        icon(mut v, "i", s.icons.layers, 16.0, 0.7)
+        v.col("w", ui.Box { gap: 2.0 }) { mut v => v.text("a", "Perigee skill", item); v.text("b", "Teaches your agents to use the command", sub) }
+        if m.stage(GUIDE, .Install) == .Working || m.stage(GUIDE, .Remove) == .Working { v.row("l", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v => loader(mut v, "l", 16.0, l) } }
+        else if has { icon(mut v, "ok", s.icons.check, 15.0, 0.8); v.text("f", "Installed", item); action(mut v, "no", "Uninstall", "Uninstalled", .Plain, m.stage(GUIDE, .Remove), s, .DropGuide) }
+        else { action(mut v, "go", "Install", "Installed", .Main, m.stage(GUIDE, .Install), s, .AddGuide) }
     }
 }
 
@@ -793,8 +868,6 @@ priv fn first_run(m: Model, s: Scene, mut v: ui.View<Msg>) {
     let small = txt(mut v, 12.0, ui.FACE_REGULAR, c(0xA9ACB8))
     let glass = v.style(ui.Style { bg: .Some(c(0x15161D, 0.86)), radius: 10.0, border_w: 1.0, border: .Some(c(0x3A3B45)), clip_children: true })
     let rule = v.style(ui.Style { bg: .Some(c(0x30313A)) })
-    let names: [str; 5] = ["Claude Code", "Codex", "OpenCode", "Cursor", "Gemini CLI"]
-    let pics: [ui.ImageId; 5] = [s.art.dark.claude, s.art.dark.codex, s.art.dark.opencode, s.art.dark.cursor, s.art.dark.gemini]
     let shade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: c(0x05060A, 0.85), to: c(0x05060A, 0.0) }) })
     v.stack("first", ui.Box { h: .Fill }) { mut v =>
         backdrop(mut v, "sky", s.art.first, 2600.0, 1600.0, .End, .Center)
@@ -811,11 +884,15 @@ priv fn first_run(m: Model, s: Scene, mut v: ui.View<Msg>) {
                 gap(mut v, "g3", 8.0)
                 v.col("agents", ui.Box { style: glass }) { mut v =>
                     // Two to a row, which leaves room for the rest in a small window.
-                    for k in 0..(s.agents.len() + 1) / 2 {
+                    // Three rows are all that fit, so the sixth place counts whoever is left.
+                    let shown = std.num.min(s.agents.len(), 6)
+                    let rest = if s.agents.len() > 6 { s.agents.len() - 5 } else { 0 }
+                    for k in 0..(shown + 1) / 2 {
                         if k > 0 { v.rect("r$k", ui.Box { h: .Fixed(1.0), style: rule }) }
                         v.row_ix(k, ui.Box { h: .Fixed(38.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-                            for j in k * 2..std.num.min(k * 2 + 2, s.agents.len()) {
-                                v.row("a$j", ui.Box { w: .Fixed(184.0), gap: 11.0, align: .Center }) { mut v => icon(mut v, "i", pics[s.agents[j]], 17.0, 1.0); v.text("n", names[s.agents[j]], item) }
+                            for j in k * 2..std.num.min(k * 2 + 2, shown) {
+                                if j == 5 && rest > 0 { v.row("rest", ui.Box { w: .Fixed(184.0), align: .Center }) { mut v => v.text("n", "and $rest more", quiet) }; continue }
+                                v.row("a$j", ui.Box { w: .Fixed(184.0), gap: 11.0, align: .Center }) { mut v => agent_logo(mut v, "i", s.agents[j], 17.0, s.art.dark, night.look); v.text("n", s.agents[j], item) }
                             }
                         }
                     }

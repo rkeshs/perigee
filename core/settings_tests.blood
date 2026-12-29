@@ -1,0 +1,54 @@
+namespace perigee.core
+
+test "settings survive a round trip, and an older file still opens" {
+    let s = Settings { folders: ["/x", "/y"], light: true, auto: false, hidden: ["/x/a"] }
+    assert std.json.decode<Settings>(std.json.encode<Settings>(s))? == s
+    assert std.json.decode<Settings>(r#"{"folder":"/y"}"#)?.modern() == Settings { folders: ["/y"] }
+}
+
+test "paths match whichever slashes Windows used" {
+    assert same_path("C:\\code\\shop", "C:/code/shop") && same_path("/code/shop/", "/code/shop")
+    assert inside("C:\\code/shop", "C:\\code") && !inside("/codex", "/code") && inside("/code", "/")
+    // Elsewhere a backslash is just part of a name.
+    assert !same_path("/code/a\\b", "/code/a/b")
+}
+
+test "a folder with nothing in it is a project, until it holds some" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/new")?
+        let set = Settings { folders: ["/new", "/gone"] }
+        let places = look(set, "/home", [])
+        assert places.len() == 2 && places[1].path == "/new"
+        std.sys.Fs.make_dir_all("/new/app/.git")?
+        assert look(set, "/home", [])[1].path == "/new/app"
+    }
+}
+
+test "a bigger folder replaces the ones it covers, but keeps an empty project picked inside it" {
+    provide { std.sys.MemFs } {
+        for p in ["/code/team/api/.git", "/code/empty", "/side/toy/.git"] { std.sys.Fs.make_dir_all(p)? }
+        let s = Settings { folders: ["/code/team", "/code/empty", "/side"] }
+        s.add_folder("/code", find_projects("/code"))
+        assert s.folders == ["/code/empty", "/side", "/code"]
+        s.add_folder("/code", [])
+        assert s.folders.len() == 3
+        assert look(s, "/home", []).len() == 4
+    }
+}
+
+test "the last change can be undone once, by its own number, and not once it's old" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        put("/p/a/SKILL.md", "x")?
+        let c = Change {}
+        c.set_aside("/p/a", "/trash")?
+        let .Some(turn) = take_turn("/base") else { assert false; return }
+        let id = remember("/base", "Removed a", c)
+        std.sys.Fs.Lock.release(move turn)
+        let .Some(l) = last_change("/base") else { assert false; return }
+        assert l.what == "Removed a"
+        assert undo_last("/base", id + 1) == .MovedOn
+        assert undo_last("/base", id) == .All
+        assert std.sys.Fs.read_text("/p/a/SKILL.md")? == "x"
+        assert undo_last("/base", id) == .Nothing
+    }
+}

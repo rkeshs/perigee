@@ -12,8 +12,8 @@ priv fn sample() -> Model needs { std.sys.Fs } fails { std.sys.IoError } {
     put("/code/shop/.agents/skills/ship/SKILL.md", "x")?
     put("/code/shop/skills-lock.json", r#"{"skills":{"lost":{"source":"a/b","ref":"v2"}}}"#)?
     put("/code/blog/.git/HEAD", "x")?
-    let m = Model { set: Settings { folders: ["/code"] } }
-    let _ = m.take(look(m.set, "/home"))
+    let m = Model { set: perigee.core.Settings { folders: ["/code"] }, using: [perigee.core.CLAUDE] }
+    let _ = m.take(perigee.core.look(m.set, "/home", m.using))
     m
 }
 
@@ -23,7 +23,7 @@ test "gathers each skill once, global first, with where it lives" {
         assert m.places.len() == 3 && m.rows.len() == 3
         assert m.rows[0].name == "tidy" && m.rows[0].about == "Tidies code."
         assert m.lives(m.rows[0]) == "Global, 1 project"
-        assert m.rows[0].hidden.len() == 1
+        assert m.rows[0].hidden.len() == 1 && m.rows[0].shut_out == [perigee.core.CLAUDE]
         assert m.lives(m.rows[1]) == "shop"
         assert m.whereabouts(m.rows[0]) == "globally and in shop" && m.whereabouts(m.rows[1]) == "in shop"
         assert m.lives(m.rows[2]) == "Not on disk"
@@ -34,9 +34,9 @@ test "a deleted project is reported once and leaves the list" {
     provide { std.sys.MemFs } {
         let m = sample()?
         std.sys.Fs.remove_tree("/code/shop")?
-        let gone = m.take(look(m.set, "/home"))
+        let gone = m.take(perigee.core.look(m.set, "/home", m.using))
         assert gone.len() == 1 && gone[0] == "shop"
-        assert m.take(look(m.set, "/home")).is_empty()
+        assert m.take(perigee.core.look(m.set, "/home", m.using)).is_empty()
         assert m.rows.len() == 1
     }
 }
@@ -48,7 +48,7 @@ test "only ticked projects are added, and unticking isn't a deletion" {
         m.act(.Toggle(1))
         m.act(.AddOffer)
         assert m.set.hidden == ["/code/shop"]
-        assert m.take(look(m.set, "/home")).is_empty()
+        assert m.take(perigee.core.look(m.set, "/home", m.using)).is_empty()
         assert m.places.len() == 2 && m.places[1].name == "blog"
     }
 }
@@ -82,7 +82,7 @@ test "the open project stays open when another one appears before it" {
         m.act(.Open(.One(2)))
         let path = m.places[2].path.clone()
         put("/code/aaa/.git/HEAD", "x")?
-        let _ = m.take(look(m.set, "/home"))
+        let _ = m.take(perigee.core.look(m.set, "/home", m.using))
         let .One(at) = m.tab else { assert false; return }
         assert m.places[at].path == path
     }
@@ -93,7 +93,7 @@ test "updates stay marked after a rescan, until they're installed" {
         let m = sample()?
         m.checked(m.places.clone(), [perigee.core.Finding { place: 0, skill: 0, state: .Outdated }])
         assert m.old_copies() == 1
-        let _ = m.take(look(m.set, "/home"))
+        let _ = m.take(perigee.core.look(m.set, "/home", m.using))
         assert m.old_copies() == 1
         // Updating the copy in a project says nothing about the global one.
         m.freshen([("/code/shop", "tidy")])
@@ -156,12 +156,6 @@ test "says big numbers and long descriptions briefly" {
     assert brief(text).len() < 281 && brief(text).ends_with(".")
 }
 
-test "settings survive a round trip, and an older file still opens" {
-    let s = Settings { folders: ["/x", "/y"], light: true, auto: false, hidden: ["/x/a"] }
-    assert std.json.decode<Settings>(std.json.encode<Settings>(s))? == s
-    assert std.json.decode<Settings>(r#"{"folder":"/y"}"#)?.modern() == Settings { folders: ["/y"] }
-}
-
 test "a skill with the same name from another repository is never replaced without asking" {
     provide { std.sys.MemFs } {
         let m = sample()?
@@ -182,25 +176,18 @@ test "a skill with the same name from another repository is never replaced witho
 test "several folders show together, each project once" {
     provide { std.sys.MemFs } {
         for p in ["/code/shop/.git", "/code/team/api/.git", "/side/toy/.git"] { std.sys.Fs.make_dir_all(p)? }
-        let m = Model { set: Settings { folders: ["/code", "/code/team", "/side"] } }
-        let _ = m.take(look(m.set, "/home"))
+        let m = Model { set: perigee.core.Settings { folders: ["/code", "/code/team", "/side"] } }
+        let _ = m.take(perigee.core.look(m.set, "/home", m.using))
         assert m.places.len() == 4
         m.act(.RemoveFolder(2))
-        let gone = m.take(look(m.set, "/home"))
+        let gone = m.take(perigee.core.look(m.set, "/home", m.using))
         assert gone.is_empty() && m.places.len() == 3
         assert std.sys.Fs.exists("/side/toy/.git")?
     }
 }
 
-test "adding a folder swallows the ones inside it, and unticking elsewhere is kept" {
-    let s = Settings { folders: ["/code/team", "/side"] }
-    s.add_folder("/side/deep")
-    assert s.folders == ["/code/team", "/side"]
-    s.add_folder("/code")
-    assert s.folders == ["/side", "/code"]
-    s.add_folder("/codex")
-    assert s.folders.len() == 3
-    let m = Model { set: Settings { folders: ["/side"], hidden: ["/side/toy"] }, offer: .Some(Offer { folder: "/code", found: ["/code/a", "/code/b"], off: ["/code/b"] }) }
+test "adding a folder keeps what was unticked elsewhere" {
+    let m = Model { set: perigee.core.Settings { folders: ["/side"], hidden: ["/side/toy"] }, offer: .Some(Offer { folder: "/code", found: ["/code/a", "/code/b"], off: ["/code/b"] }) }
     m.act(.AddOffer)
     assert m.set.hidden == ["/side/toy", "/code/b"]
 }
@@ -347,4 +334,21 @@ test "without Git, only what downloads is switched off" {
     assert m.stage("a", .Remove) == .Ready && m.stage("a", .Fix) == .Ready
     m.git = .Some(true)
     assert m.stage("a", .Update) == .Ready
+}
+
+test "nobody is told about an agent they don't use" {
+    provide { std.sys.MemFs } {
+        let m = sample()?
+        m.using = []
+        let _ = m.take(perigee.core.look(m.set, "/home", m.using))
+        for r in m.rows { assert r.hidden.is_empty() && r.shut_out.is_empty() }
+    }
+}
+
+test "the Perigee skill never replaces another skill with its name" {
+    let m = Model { rows: [Row { name: GUIDE, source: "x/y", at: [0] }] }
+    m.act(.AddGuide)
+    assert m.todo.is_empty() && m.notice.is_some() && !m.has_guide()
+    m.act(.DropGuide)
+    assert m.todo.is_empty()
 }

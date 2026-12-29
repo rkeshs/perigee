@@ -1,0 +1,69 @@
+namespace perigee.core
+
+priv fn dirs() -> Dirs { Dirs { cache: "/cache", trash: "/trash" } }
+
+test "an agent counts once its folder holds more than skills" {
+    provide { std.sys.MemFs } {
+        for p in ["/home/.trae/skills", "/home/.kode/logs", "/home/.claude/skills"] { std.sys.Fs.make_dir_all(p)? }
+        assert name_agents(agents_in_use("/home")) == "Kode"
+        put("/home/.claude.json", "{}")?
+        put("/home/.trae/settings.json", "{}")?
+        assert name_agents(agents_in_use("/home")) == "Claude Code, Trae and Kode"
+    }
+}
+
+test "agents that read the shared folder globally, or use a plain folder name, only get links where they need them" {
+    provide { std.sys.MemFs } {
+        let using: Vec<u64> = []
+        for a in 0..AGENTS.len() { if AGENTS[a].name == "Jazz" || AGENTS[a].name == "AstrBot" { using.push(a) } }
+        std.sys.Fs.make_dir_all("/bot/data/plugins")?
+        std.sys.Fs.make_dir_all("/site/data/skills")?
+        assert name_agents(agents_for("/home", true, using)) == "Claude Code and AstrBot"
+        assert name_agents(agents_for("/site", false, using)) == "Claude Code and Jazz"
+        assert name_agents(agents_for("/bot", false, using)) == "Claude Code, AstrBot and Jazz"
+    }
+}
+
+test "a link leads back to the shared folder from any depth" {
+    assert way_back(".claude/skills", "tidy") == "../../.agents/skills/tidy"
+    assert way_back(".astrbot/data/skills", "tidy") == "../../../.agents/skills/tidy"
+}
+
+test "says which agents are shut out, links them, and undoes it" {
+    provide { std.sys.MemFs } {
+        put("/home/.trae/settings.json", "{}")?
+        put("/p/.agents/skills/tidy/SKILL.md", "x")?
+        // A link to something that's gone doesn't count, and gives way.
+        std.sys.Fs.make_dir_all("/p/.trae/skills")?
+        std.sys.Fs.symlink("../../old/tidy", "/p/.trae/skills/tidy")?
+        let using = agents_in_use("/home")
+        let p = read_project("/p", using)
+        assert name_agents(p.shut_out(p.skills[0])) == "Claude Code and Trae"
+        let c = link_agents([p.target()], "tidy", dirs())?
+        let after = read_project("/p", using)
+        assert after.shut_out(after.skills[0]).is_empty()
+        assert std.sys.Fs.read_text("/p/.trae/skills/tidy/SKILL.md")? == "x"
+        assert undo(move c)
+        assert read_project("/p", using) == p
+    }
+}
+
+test "removing takes every agent's link, even one for an agent that's gone, and nothing else" {
+    provide { std.sys.MemFs } {
+        put("/p/.agents/skills/tidy/SKILL.md", "x")?
+        put("/p/data/skills/tidy/notes.txt", "mine")?
+        for d in [".claude/skills", ".kode/skills"] { std.sys.Fs.make_dir_all("/p/$d")?; std.sys.Fs.symlink("../../.agents/skills/tidy", "/p/$d/tidy")? }
+        let _ = remove([read_project("/p", []).target()], "tidy", dirs())?
+        assert kind_at("/p/.agents/skills/tidy").is_none() && kind_at("/p/.claude/skills/tidy").is_none() && kind_at("/p/.kode/skills/tidy").is_none()
+        assert std.sys.Fs.read_text("/p/data/skills/tidy/notes.txt")? == "mine"
+    }
+}
+
+test "the skill at the top of a repository is only taken under its own name" {
+    let files: Vec<FileMark> = [FileMark { path: "SKILL.md", sha: "1" }, FileMark { path: "docs/a.md", sha: "2" }]
+    assert top_is(files, [("SKILL.md", "tidy")], "tidy") && top_is(files, [("SKILL.md", "Tidy")], "tidy")
+    assert !top_is(files, [("SKILL.md", "other")], "tidy")
+    // With no name of its own to go by, it's the only thing it could be.
+    assert top_is(files, [], "tidy")
+    assert !top_is([FileMark { path: "a/SKILL.md", sha: "1" }], [], "tidy")
+}

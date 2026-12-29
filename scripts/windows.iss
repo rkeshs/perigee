@@ -40,3 +40,6 @@ Name: "{autodesktop}\Perigee"; Filename: "{app}\Perigee.exe"; Tasks: desktopicon
 Filename: "{app}\Perigee.exe"; Description: "Open Perigee"; Flags: nowait postinstall skipifsilent
 ; After Perigee updates itself, which runs this without any windows.
 Filename: "{app}\Perigee.exe"; Flags: nowait skipifnotsilent
+[UninstallRun]
+; Takes the command line tool out of Path, if it was ever added.
+Filename: "{app}\bin\perigee.exe"; Parameters: "--forget-command"; Flags: runhidden; RunOnceId: "ForgetCommand"

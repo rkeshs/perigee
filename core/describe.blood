@@ -29,8 +29,7 @@ pub fn description_of(text: str) -> str {
 
 pub fn describe(p: Place, s: Skill) -> str needs { std.sys.Fs } {
     if !s.on_disk() { return "" }
-    let base = std.path.join(p.path, if s.shared { SHARED_DIR } else { CLAUDE_DIR })
-    description_of(std.sys.Fs.read_text(std.path.join(std.path.join(base, s.name), "SKILL.md")) ?? "")
+    description_of(std.sys.Fs.read_text(std.path.join(skill_dir(p, s), "SKILL.md")) ?? "")
 }
 
 test "reads plain, quoted and folded descriptions" {

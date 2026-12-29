@@ -1,0 +1,215 @@
+/// The commands that change something. Each works out a plan first, and only then asks.
+namespace perigee.cli
+
+struct Step { line: str, item: perigee.core.Item }
+
+struct Plan {
+    verb: perigee.core.Verb
+    /// What the whole of it is called once it's done, for `perigee undo`.
+    what: str
+    steps: Vec<Step> = []
+    /// What would be lost, which needs `--overwrite` or someone's yes.
+    warnings: Vec<str> = []
+}
+
+@derive(std.Json)
+struct Report {
+    changed: bool
+    /// What it would do, or did.
+    plan: Vec<str>
+    warnings: Vec<str>
+    done: Vec<str>
+    failed: Vec<Miss>
+    /// The options to add for it to go ahead.
+    needs: Vec<str>
+}
+
+@derive(std.Json)
+struct Miss { name: str, why: str }
+
+/// Asks a yes or no question. Anything but a clear yes is a no.
+priv fn yes_to(question: str) -> bool needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("$question [y/N] ")
+    let line = std.bytes.Bytes.new()
+    while (try std.sys.Stdio.read_in(mut line)) is .Ok(n) {
+        if n == 0 { break }
+        let got = line.view_of()
+        if got[got.len() - 1] == 10 { break }
+    }
+    let said = std.text.lower((line.to_str() ?? "").trim().clone())
+    said == "y" || said == "yes"
+}
+
+/// Shows the plan, gets a yes, and does it.
+priv fn go(d: Desk, plan: Plan) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    let r = Report { changed: false, plan: [], warnings: plan.warnings.clone(), done: [], failed: [], needs: [] }
+    for s in plan.steps { r.plan.push(s.line.clone()) }
+    let ask = !d.a.json && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    if !d.a.yes { r.needs.push("--yes") }
+    if !plan.warnings.is_empty() && !d.a.overwrite { r.needs.push("--overwrite") }
+    if !d.a.json {
+        for l in r.plan { say(l) }
+        for w in plan.warnings { say("Careful: $w") }
+    }
+    if !r.needs.is_empty() {
+        if !ask {
+            if d.a.json { say(std.json.encode_pretty<Report>(r)) } else { std.sys.Stdio.eprintln("Nothing was changed. To go ahead, add ${std.text.join(r.needs, " and ")}.") }
+            return UNCONFIRMED
+        }
+        if !yes_to("Go ahead?") { say("Nothing was changed."); return UNCONFIRMED }
+    }
+    let .Some(turn) = perigee.core.take_turn(d.base) else { return sorry(d.a.json, perigee.core.Problem.Busy.message(), FAILED) }
+    perigee.core.tidy(d.base)
+    let all = perigee.core.Change {}
+    let trash = std.path.join(d.base, "trash/${std.sys.Clock.wall().ns}")
+    let asked: Vec<str> = []
+    for i in 0..plan.steps.len() {
+        let it = plan.steps[i].item
+        let dirs = perigee.core.Dirs { cache: std.path.join(d.base, "repos"), trash: std.path.join(trash, "$i"), asked: asked.contains(it.want.source) }
+        asked.push(it.want.source.clone())
+        match try perigee.core.carry_out(plan.verb, it, dirs) {
+            .Ok(c) => { for s in move c.steps { all.steps.push(move s) }; if !r.done.contains(it.want.name) { r.done.push(it.want.name.clone()) } }
+            .Err(p) => r.failed.push(Miss { name: it.want.name.clone(), why: p.message() })
+        }
+    }
+    let _ = perigee.core.remember(d.base, plan.what, all)
+    std.sys.Fs.Lock.release(move turn)
+    r.changed = !all.steps.is_empty()
+    r.needs = []
+    if d.a.json { say(std.json.encode_pretty<Report>(r)) }
+    else {
+        for f in r.failed { std.sys.Stdio.eprintln("${f.name}: ${f.why}") }
+        if !r.done.is_empty() { say(if r.failed.is_empty() { "Done. To take it back: perigee undo" } else { "The rest is done. To take it back: perigee undo" }) }
+    }
+    if r.failed.is_empty() { FINE } else { FAILED }
+}
+
+const PLACE: str = "Where? Add --global, or --project with a name or folder (. is this one)."
+
+/// Warns about anything of someone's own that a skill would replace in these places.
+pub fn Desk.losses(d: Desk, name: str, source: str, at: Vec<u64>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for i in at {
+        let .Some(s) = d.places[i].skill(name) else { continue }
+        if !s.on_disk() { continue }
+        if s.origin.source != source { out.push("${d.places[i].name} has a different $name, ${if s.origin.source.is_empty() { "made by hand" } else { "from ${s.origin.source}" }}. This replaces it.") }
+        else if perigee.core.edited(d.places[i].target(), s) == .Some(true) { out.push("$name has been edited in ${d.places[i].name}. This replaces those edits.") }
+    }
+    out
+}
+
+pub fn install(mut d: Desk) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    let use = "For example: perigee install vercel-labs/skills find-skills --global"
+    if d.a.words.is_empty() { return sorry(d.a.json, "Which skill? $use", MISUSED) }
+    let .Some(source) = perigee.core.repo_in(d.a.words[0]) else { return sorry(d.a.json, "${d.a.words[0]} isn't a GitHub repository. $use", MISUSED) }
+    if d.a.words.len() == 1 { return sorry(d.a.json, "Which skill from $source? To see them: perigee search $source", MISUSED) }
+    let at = match d.chosen() { .Ok(l) => l, .Err(why) => return sorry(d.a.json, why, MISUSED) }
+    if at.is_empty() { return sorry(d.a.json, PLACE, MISUSED) }
+    let names = d.a.words.slice(1, d.a.words.len())
+    let plan = Plan { verb: .Install, what: "Installed ${std.text.join(names, ", ")} in ${d.names(at)}" }
+    for n in names {
+        let targets: Vec<perigee.core.Target> = []
+        for i in at { targets.push(d.places[i].target()) }
+        plan.steps.push(Step { line: "Install $n from $source in ${d.names(at)}", item: perigee.core.Item { targets, want: perigee.core.Wanted { source: source.clone(), name: n.clone() } } })
+        for w in d.losses(n, source, at) { plan.warnings.push(w.clone()) }
+    }
+    go(d, plan)
+}
+
+pub fn update(mut d: Desk) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if d.a.words.is_empty() != d.a.all { return sorry(d.a.json, "Give a skill's name, or --all for every one that's behind.", MISUSED) }
+    let at = match d.scope() { .Ok(l) => l, .Err(why) => return sorry(d.a.json, why, MISUSED) }
+    if !perigee.core.has_git() { return sorry(d.a.json, perigee.core.Problem.NoGit.message(), FAILED) }
+    for n in d.a.words { let have = false; for i in at { if d.places[i].skill(n).is_some() { have = true } }; if !have { return sorry(d.a.json, "There's no skill called $n there.", FAILED) } }
+    let (old, lost) = d.behind(at, if d.a.words.len() == 1 { d.a.words[0].clone() } else { "" })
+    let plan = Plan { verb: .Update, what: "" }
+    let names: Vec<str> = []
+    for (n, l) in by_name(old) {
+        if !d.a.all && !d.a.words.contains(n) { continue }
+        names.push(n.clone())
+        for it in perigee.core.items_for(d.places, n, l) { plan.steps.push(Step { line: "Update $n in ${d.names(l)}", item: it.clone() }) }
+        for i in l { if d.places[i].skill(n) is .Some(s) { for w in d.losses(n, s.origin.source, [i]) { plan.warnings.push(w.clone()) } } }
+    }
+    for (n, l) in by_name(lost) { if d.a.words.contains(n) { return sorry(d.a.json, "Couldn't check $n in ${d.names(l)}. Check your connection, then try again.", FAILED) } }
+    if plan.steps.is_empty() {
+        if d.a.json { say(std.json.encode_pretty<Report>(Report { changed: false, plan: [], warnings: [], done: [], failed: [], needs: [] })) } else { say("Already up to date.") }
+        return FINE
+    }
+    plan.what = if names.len() > 3 { "Updated ${names.len()} skills" } else { "Updated ${std.text.join(names, ", ")}" }
+    go(d, plan)
+}
+
+pub fn remove(mut d: Desk) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    if d.a.words.is_empty() { return sorry(d.a.json, "Which skill? For example: perigee remove find-skills --project shop", MISUSED) }
+    let at = match d.chosen() { .Ok(l) => l, .Err(why) => return sorry(d.a.json, why, MISUSED) }
+    if d.a.everywhere { at = d.every() }
+    if at.is_empty() { return sorry(d.a.json, "Where from? Add --global, --project with a name or folder, or --everywhere.", MISUSED) }
+    let plan = Plan { verb: .Remove, what: "Removed ${std.text.join(d.a.words, ", ")}" }
+    for n in d.a.words {
+        let l: Vec<u64> = []
+        let targets: Vec<perigee.core.Target> = []
+        for i in at { if d.places[i].skill(n).is_some() { l.push(i); targets.push(d.places[i].target()) } }
+        if l.is_empty() { return sorry(d.a.json, "There's no skill called $n there.", FAILED) }
+        plan.steps.push(Step { line: "Remove $n from ${d.names(l)}", item: perigee.core.Item { targets, want: perigee.core.Wanted { source: "", name: n.clone() } } })
+    }
+    go(d, plan)
+}
+
+pub fn restore(mut d: Desk) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    let at = match d.scope() { .Ok(l) => l, .Err(why) => return sorry(d.a.json, why, MISUSED) }
+    let plan = Plan { verb: .Install, what: "Restored missing skills" }
+    for n in d.skills(at) {
+        if !d.a.words.is_empty() && !d.a.words.contains(n) { continue }
+        let l: Vec<u64> = []
+        for i in at { if d.places[i].skill(n) is .Some(s) { if s.missing() { l.push(i) } } }
+        for it in perigee.core.items_for(d.places, n, l) { plan.steps.push(Step { line: "Restore $n in ${d.names(l)}", item: it.clone() }) }
+    }
+    if plan.steps.is_empty() { return nothing(d, "Nothing is missing.") }
+    go(d, plan)
+}
+
+pub fn fix(mut d: Desk) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    let at = match d.scope() { .Ok(l) => l, .Err(why) => return sorry(d.a.json, why, MISUSED) }
+    let plan = Plan { verb: .Fix, what: "Added missing links" }
+    for n in d.skills(at) {
+        if !d.a.words.is_empty() && !d.a.words.contains(n) { continue }
+        let l: Vec<u64> = []
+        let who: Vec<u64> = []
+        let targets: Vec<perigee.core.Target> = []
+        for i in at {
+            let .Some(s) = d.places[i].skill(n) else { continue }
+            let t = d.places[i].target()
+            t.agents = []
+            for a in d.places[i].shut_out(s) { if d.using.contains(a) { t.agents.push(a); if !who.contains(a) { who.push(a) } } }
+            if !t.agents.is_empty() { l.push(i); targets.push(move t) }
+        }
+        if !l.is_empty() { plan.steps.push(Step { line: "Let ${perigee.core.name_agents(who)} use $n in ${d.names(l)}", item: perigee.core.Item { targets, want: perigee.core.Wanted { source: "", name: n.clone() } } }) }
+    }
+    if plan.steps.is_empty() { return nothing(d, "Every agent can use the skills it should.") }
+    go(d, plan)
+}
+
+priv fn nothing(d: Desk, text: str) -> u8 needs { std.sys.Stdio } {
+    if d.a.json { say(std.json.encode_pretty<Report>(Report { changed: false, plan: [], warnings: [], done: [], failed: [], needs: [] })) } else { say(text) }
+    FINE
+}
+
+pub fn undo(d: Desk) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let .Some(last) = perigee.core.last_change(d.base) else { return nothing(d, "There's nothing to undo.") }
+    let r = Report { changed: false, plan: ["Undo: ${last.what}"], warnings: [], done: [], failed: [], needs: [] }
+    if !d.a.json { say(r.plan[0]) }
+    if !d.a.yes {
+        if d.a.json || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+            r.needs.push("--yes")
+            if d.a.json { say(std.json.encode_pretty<Report>(r)) } else { std.sys.Stdio.eprintln("Nothing was changed. To go ahead, add --yes.") }
+            return UNCONFIRMED
+        }
+        if !yes_to("Go ahead?") { say("Nothing was changed."); return UNCONFIRMED }
+    }
+    let how = perigee.core.undo_last(d.base, last.id)
+    let why = match how { .All => "", .Partly => "Some files had changed again, so they were left alone.", .Nothing | .MovedOn => "Something newer has changed since. Try again.", .Busy => perigee.core.Problem.Busy.message() }
+    r.changed = how == .All || how == .Partly
+    if how == .All { r.done.push(last.what.clone()) } else { r.failed.push(Miss { name: last.what.clone(), why: why.clone() }) }
+    if d.a.json { say(std.json.encode_pretty<Report>(r)) } else if how == .All { say("Undone.") } else { std.sys.Stdio.eprintln(why) }
+    if how == .All { FINE } else { FAILED }
+}

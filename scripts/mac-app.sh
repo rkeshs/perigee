@@ -3,11 +3,12 @@
 set -e
 cd "$(dirname "$0")/.."
 "${BLOOD:-$HOME/.blood/bin/blood}" build perigee.app.main -o dist/perigee
+"${BLOOD:-$HOME/.blood/bin/blood}" build perigee.cli.main -o dist/perigee-cli
 app=dist/Perigee.app/Contents
 version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' app/package.blood)
 rm -rf dist/Perigee.app
 mkdir -p "$app/MacOS" "$app/Resources"
-cp dist/perigee "$app/MacOS/perigee"
+cp dist/perigee dist/perigee-cli "$app/MacOS/"
 cp -R app/assets "$app/Resources/assets"
 # Light and dark icons for newer systems, and a plain one for older ones. Needs Xcode.
 xcrun actool "$PWD/app/icon/perigee.icon" --compile "$PWD/$app/Resources" --platform macosx \
@@ -30,5 +31,7 @@ cat > "$app/Info.plist" <<P
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P
+# The command inside is signed first, since the app's own signature covers it.
+codesign --force --sign - "$app/MacOS/perigee-cli" 2>/dev/null
 codesign --force --sign - dist/Perigee.app 2>/dev/null
 echo "dist/Perigee.app"

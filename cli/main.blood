@@ -1,102 +1,180 @@
+/// `perigee`: the app's work, from a terminal or an agent.
+///
+/// Looking never changes anything. Changing always says what it's about to do and waits for a yes,
+/// or for `--yes` when there's nobody to ask.
 namespace perigee.cli
 
-pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, std.tasks.PoolTasks } { run()? }
+const HELP: str = """
+perigee looks after agent skills in all your projects.
+
+Look:
+  perigee list                       every skill, and where it is
+  perigee where NAME                 the places that have a skill
+  perigee outdated                   skills with a newer version
+  perigee search WORDS               find skills on skills.sh
+  perigee search OWNER/REPO          the skills in a GitHub repository
+
+Change:
+  perigee install OWNER/REPO NAME    install a skill
+  perigee update NAME                update a skill, or --all of them
+  perigee remove NAME                take a skill out
+  perigee restore                    install what a project lists but doesn't have
+  perigee fix [NAME]                 add links for agents that can't use a skill
+  perigee undo                       take back the last change
+
+Where:
+  --global, -g                       in your home folder, for every project
+  --project, -p NAME                 in a project, by name or folder (. is this one)
+  --everywhere                       every place that has it, for remove
+
+Options:
+  --yes, -y                          don't ask first
+  --overwrite                        replace a skill you've edited, or a different one
+  --json                             answer in JSON
+  --version, --help
+
+Your projects come from the folders you've added in the Perigee app.
+"""
+
+/// How a run ended, as an exit status.
+const FINE: u8 = 0
+const FAILED: u8 = 1
+const MISUSED: u8 = 2
+/// Nothing was changed, because nobody said yes.
+const UNCONFIRMED: u8 = 3
+
+/// What every command works from.
+struct Desk {
+    a: Asked
+    home: str
+    base: str
+    places: Vec<perigee.core.Place>
+    using: Vec<u64>
 }
 
-priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
-    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
+pub fn main() -> u8 { provide { std.sys.Host, std.tasks.PoolTasks } { run() } }
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+
+/// Reports a problem the way it was asked for.
+priv fn sorry(json: bool, why: str, code: u8) -> u8 needs { std.sys.Stdio } {
+    if json { say(std.json.encode<Trouble>(Trouble { error: why.clone() })) } else { std.sys.Stdio.eprintln(why) }
+    code
+}
+
+@derive(std.Json)
+struct Trouble { error: str }
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let args = std.os.args()
-    if args.is_empty() || home.is_empty() {
-        std.sys.Stdio.eprintln("usage: perigee FOLDER [--updates]")
-        return 2
+    // How the Windows uninstaller takes the command out again.
+    if args == ["--forget-command"] { return forget_command() }
+    let a = match read_args(args) { .Ok(a) => a, .Err(why) => { std.sys.Stdio.eprintln("$why Try perigee --help."); return MISUSED } }
+    if a.version { say("Perigee ${perigee.core.VERSION}"); return FINE }
+    if a.help || a.verb.is_empty() || a.verb == "help" { say(HELP.trim().clone()); return FINE }
+    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
+    if home.is_empty() { return sorry(a.json, "Couldn't find your home folder.", FAILED) }
+    let using = perigee.core.agents_in_use(home)
+    let set = perigee.core.load_settings(std.sys.config_dir() ?? home.clone()) ?? perigee.core.Settings {}
+    let places = perigee.core.look(set, home, using)
+    // The project someone is in counts too, even if the app hasn't been told about it.
+    if project_here() is .Some(p) { if !perigee.core.same_path(p, home) && perigee.core.place_at(places, p).is_none() { places.push(perigee.core.read_project(p, using)) } }
+    let d = Desk { base: std.path.join(std.sys.cache_dir() ?? std.sys.temp_dir(), "perigee"), a, home, places, using }
+    match d.a.verb {
+        "list" | "ls" => list(mut d)
+        "where" => where_is(d)
+        "outdated" => outdated(mut d)
+        "search" | "find" => search(d)
+        "install" | "add" => install(mut d)
+        "update" => update(mut d)
+        "remove" | "rm" | "uninstall" => remove(mut d)
+        "restore" => restore(mut d)
+        "fix" => fix(mut d)
+        "undo" => undo(d)
+        _ => sorry(d.a.json, "There's no command called ${d.a.verb}. Try perigee --help.", MISUSED)
     }
-    if args.len() >= 3 && args[0].starts_with("--") { return act(args, home)? }
-    let places: Vec<perigee.core.Place> = [perigee.core.read_global(home)]
-    let paths = perigee.core.find_projects(args[0])
-    for p in paths { places.push(perigee.core.read_project(p)) }
-    let out = "${paths.len()} projects\n"
-    let copies: u64 = 0
-    let missing: u64 = 0
-    let hidden: u64 = 0
-    for p in places {
-        let here: u64 = 0
-        let m: u64 = 0
-        let h: u64 = 0
-        for s in p.skills {
-            if s.on_disk() { here += 1 }
-            if s.missing() { m += 1 }
-            if s.hidden_from_claude() { h += 1 }
-        }
-        out.push("${p.name}: $here on disk, $m missing, $h Claude Code can't see\n")
-        copies += here; missing += m; hidden += h
-    }
-    out.push("total: $copies on disk, $missing missing, $hidden hidden\n")
-    if args.len() > 1 && args[1] == "--updates" {
-        let cache = std.path.join(std.sys.cache_dir() ?? std.sys.temp_dir(), "perigee/repos")
-        let same: u64 = 0
-        let old: u64 = 0
-        let unknown: u64 = 0
-        for f in perigee.core.check_updates(places, cache) {
-            match f.state {
-                .Current => same += 1
-                .Unknown => unknown += 1
-                .Outdated => { old += 1; out.push("  update: ${places[f.place].skills[f.skill].name} in ${places[f.place].name}\n") }
-            }
-        }
-        out.push("updates: $old, up to date: $same, couldn't tell: $unknown\n")
-    }
-    std.sys.Stdio.write_out(out)?
-    0
 }
 
-/// `--install PROJECT|global SOURCE NAME [PIN]`, `--remove PROJECT|global NAME`,
-/// `--update PROJECT|global NAME` and `--show-claude PROJECT|global NAME`. With `--undo` last,
-/// the change is taken straight back.
-priv fn act(args: Vec<str>, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
-    if args[0] == "--find" {
-        let hits = if perigee.core.repo_in(args[1]) is .Some(r) { perigee.core.skills_in(r, args[2]) } else { perigee.core.search(args[1]) }
-        let .Some(list) = hits else { std.sys.Stdio.eprintln("couldn't search"); return 1 }
-        for i in 0..std.num.min(list.len(), 4) { std.sys.Stdio.write_out("${list[i].name} ${list[i].source} ${list[i].installs}\n")? }
-        if !list.is_empty() { std.sys.Stdio.write_out("${perigee.core.about(list[0], args[2])}\n${perigee.core.avatar(list[0].source.split("/")[0], args[2]) ?? "no picture"}\n")? }
-        return 0
+priv fn forget_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let me = std.text.replace(std.sys.Process.self_path() ?? "", "\\", "/")
+    if me.starts_with("//?/") { me = me[4..me.len()].clone() }
+    // The app is one folder up from this program's own.
+    let app = std.path.parent(std.path.parent(me) ?? ".") ?? "."
+    let s = perigee.core.Setup { copy: .Installed, me: std.path.join(app, "Perigee.exe"), home: std.sys.Env.var("USERPROFILE") ?? "", os: std.os.target() }
+    if perigee.core.drop_tool(s).is_ok() { FINE } else { FAILED }
+}
+
+/// The project the terminal is in: the nearest folder up that's a repository or has skills.
+priv fn project_here() -> Option<str> needs { std.sys.Fs } {
+    let at = std.sys.Fs.resolve(".") ?? ""
+    while !at.is_empty() {
+        if perigee.core.is_project(at) { return .Some(at) }
+        let up = std.path.parent(at) ?? ""
+        if up == at { return .None }
+        at = move up
     }
-    // `--renew ZIP VERSION SHA SIZE APP` puts a downloaded Perigee in another one's place.
-    if args[0] == "--renew" && args.len() == 6 {
-        let release = perigee.core.Release { version: args[2].clone(), url: "x", sha: args[3].clone(), size: std.num.parse_u64(args[4]) ?? 0 }
-        let copy: perigee.core.Copy = if args[5].ends_with(".app") { .MacApp { path: args[5].clone() } } else { .AppImage { path: args[5].clone() } }
-        let (ready, why) = perigee.core.check_release(release, copy, std.path.parent(args[1]) ?? ".", args[1])
-        let trouble = if why.is_empty() { perigee.core.swap_in(ready, copy) } else { why }
-        std.sys.Stdio.write_out("${if trouble.is_empty() { "replaced" } else { trouble }}\n")?
-        return if trouble.is_empty() { 0 } else { 1 }
+    .None
+}
+
+/// Finds the place someone means by a project's name or folder. Adds it if the app doesn't know it.
+pub fn Desk.find(mut d: Desk, word: str) -> Result<u64, str> needs { std.sys.Fs } {
+    let named: Vec<u64> = []
+    for i in 1..d.places.len() { if d.places[i].name == word { named.push(i) } }
+    if named.len() == 1 { return .Ok(named[0]) }
+    if named.len() > 1 {
+        let paths: Vec<str> = []
+        for i in named { paths.push(d.places[i].path.clone()) }
+        return .Err("There are ${named.len()} projects called $word. Give the folder instead: ${std.text.join(paths, ", ")}")
     }
-    let global = args[1] == "global"
-    let place = if global { perigee.core.read_global(home) } else { perigee.core.read_project(args[1]) }
-    let targets: Vec<perigee.core.Target> = [place.target(global)]
-    let base = std.path.join(std.sys.cache_dir() ?? std.sys.temp_dir(), "perigee")
-    let dirs = perigee.core.Dirs { cache: std.path.join(base, "repos"), trash: std.path.join(base, "trash/${std.sys.Clock.wall().ns}") }
-    let takes_back = args[args.len() - 1] == "--undo"
-    let n = if takes_back { args.len() - 1 } else { args.len() }
-    let done: Result<perigee.core.Change, perigee.core.Problem> = match args[0] {
-        "--install" if n >= 4 => try perigee.core.install(targets, perigee.core.Wanted { source: args[2].clone(), name: args[3].clone(), pin: if n > 4 { args[4].clone() } else { "" } }, dirs)
-        "--remove" => try perigee.core.remove(targets, args[2], dirs)
-        "--show-claude" => try perigee.core.show_claude(targets, args[2])
-        "--update" => {
-            let w = perigee.core.Wanted { source: "", name: args[2].clone() }
-            for s in place.skills { if s.name == args[2] {
-                std.sys.Stdio.write_out("edited: ${match perigee.core.edited(targets[0], s) { .Some(true) => "yes", .Some(false) => "no", .None => "unknown" }}\n")?
-                w = perigee.core.Wanted { source: s.origin.source.clone(), name: s.name.clone(), hint: s.origin.path.clone(), pin: s.origin.pinned.clone() }
-            } }
-            try perigee.core.update(targets, w, dirs)
-        }
-        _ => .Err(.Refused { what: args[0].clone() })
+    let at = std.sys.Fs.resolve(word) ?? ""
+    if at.is_empty() || (std.sys.Fs.list(at) ?? []).is_empty() && !(std.sys.Fs.exists(at) ?? false) { return .Err("There's no project called $word.") }
+    // `.` from inside a project means that project.
+    if word == "." { if project_here() is .Some(p) { at = p } }
+    if perigee.core.same_path(at, d.home) { return .Err("That's your home folder. Use --global for it.") }
+    if perigee.core.place_at(d.places, at) is .Some(i) { return .Ok(i) }
+    d.places.push(perigee.core.read_project(at, d.using))
+    .Ok(d.places.len() - 1)
+}
+
+/// The places named with `--global` and `--project`. Empty when none were.
+pub fn Desk.chosen(mut d: Desk) -> Result<Vec<u64>, str> needs { std.sys.Fs } {
+    let out: Vec<u64> = []
+    if d.a.global { out.push(0) }
+    for w in d.a.projects.clone() {
+        match d.find(w) { .Ok(i) => { if !out.contains(i) { out.push(i) } }, .Err(why) => return .Err(why) }
     }
-    match move done {
-        .Err(p) => { std.sys.Stdio.eprintln(p.message()); 1 }
-        .Ok(c) => {
-            std.sys.Stdio.write_out("ok, ${c.steps.len()} steps\n")?
-            if takes_back { std.sys.Stdio.write_out(if perigee.core.undo(move c) { "taken back\n" } else { "couldn't take all of it back\n" })? }
-            0
-        }
-    }
+    .Ok(out)
+}
+
+/// Every place, by number.
+pub fn Desk.every(d: Desk) -> Vec<u64> { let out: Vec<u64> = []; for i in 0..d.places.len() { out.push(i) }; out }
+
+/// The chosen places, or all of them.
+pub fn Desk.scope(mut d: Desk) -> Result<Vec<u64>, str> needs { std.sys.Fs } {
+    match d.chosen() { .Err(why) => .Err(why), .Ok(l) => .Ok(if l.is_empty() { d.every() } else { l }) }
+}
+
+pub fn Desk.names(d: Desk, at: Vec<u64>) -> str {
+    let out: Vec<str> = []
+    for i in at { out.push(d.places[i].name.clone()) }
+    std.text.join(out, ", ")
+}
+
+/// The skills in these places by name, in order.
+pub fn Desk.skills(d: Desk, at: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in at { for s in d.places[i].skills { if !out.contains(s.name) { out.push(s.name.clone()) } } }
+    out.sort()
+    out
+}
+
+priv fn padded(text: str, to: u64) -> str { let out = text.clone(); while out.len() < to { out.push(" ") }; out }
+
+/// Prints rows in two columns.
+priv fn table(rows: Vec<(str, str)>) needs { std.sys.Stdio } {
+    let w: u64 = 0
+    for (a, _) in rows { w = std.num.max(w, a.len()) }
+    let out = ""
+    for (a, b) in rows { out.push("${padded(a, w)}   $b\n") }
+    let _ = try std.sys.Stdio.write_out(out)
 }

@@ -1,0 +1,185 @@
+/// Adding `perigee`, the command line tool, to someone's terminal, and taking it out again.
+///
+/// The tool ships inside the app, so updating the app updates it too. On a Mac the command is a
+/// link to it, for an AppImage a small script, and on Windows its folder is added to `Path`. None
+/// of these need an administrator.
+namespace perigee.core
+
+@derive(Eq, Show)
+pub enum Tool {
+    /// Not looked into yet.
+    Unknown
+    /// This copy of Perigee can't offer it, and why.
+    Unavailable { why: str }
+    Absent
+    Installed
+    /// The system's package put it there, and takes it away.
+    Packaged
+    /// Another program has this name already.
+    Taken { path: str }
+}
+
+/// Everything the steps here need to know about this copy of Perigee.
+@derive(Eq, Show)
+pub struct Setup {
+    copy: Copy
+    /// The running program, with ordinary slashes.
+    me: str
+    home: str
+    /// The shell someone uses, and where zsh keeps its settings, if that isn't the home folder.
+    shell: str = ""
+    zdotdir: str = ""
+    os: std.os.Os
+}
+
+const DEB: str = "/opt/perigee/bin/perigee"
+const MARK: str = "# Perigee's command line tool. Its Settings page added this, and can remove it."
+const PATH_LINE: str = "export PATH=\"$$HOME/.local/bin:$$PATH\" # Added by Perigee"
+const FISH_LINE: str = "fish_add_path -g $$HOME/.local/bin # Added by Perigee"
+
+priv fn Setup.dir(s: Setup) -> str { std.path.parent(s.me) ?? "." }
+priv fn Setup.bin(s: Setup) -> str { std.path.join(s.home, ".local/bin") }
+priv fn Setup.link(s: Setup) -> str { std.path.join(s.bin(), "perigee") }
+
+/// The tool that came with this copy.
+priv fn Setup.tool(s: Setup) -> str { if s.os == .Windows { std.path.join(s.dir(), "bin/perigee.exe") } else { std.path.join(s.dir(), "perigee-cli") } }
+
+/// The script that runs the tool inside an AppImage, which only exists while it's running.
+pub fn launcher(appimage: str) -> str { "#!/bin/sh\n$MARK\nexec ${sh_quoted(appimage)} cli \"$$@\"\n" }
+
+priv fn sh_quoted(s: str) -> str { "'${std.text.replace(s, "'", "'\\''")}'" }
+
+/// Whether what's at `path` is something Perigee put there.
+priv fn is_ours(path: str) -> bool needs { std.sys.Fs } {
+    match kind_at(path) {
+        .Some(.Symlink) => (std.sys.Fs.read_link(path) ?? "").ends_with("/perigee-cli")
+        .Some(.File) => (std.sys.Fs.read_text(path) ?? "").contains(MARK)
+        _ => false
+    }
+}
+
+pub fn tool_state(s: Setup) -> Tool needs { std.sys.Fs, std.sys.Process } {
+    if s.me == DEB { return .Packaged }
+    if s.os == .Windows {
+        if !there(s.tool()) { return .Unavailable { why: "This copy of Perigee came without it." } }
+        return match on_windows(s, "look") { .Some(said) => if said.contains("yes") { .Installed } else { .Absent }, .None => .Unavailable { why: "Couldn't ask Windows about it." } }
+    }
+    let at = kind_at(s.link())
+    if at.is_some() && is_ours(s.link()) { return .Installed }
+    if at.is_some() { return .Taken { path: s.link() } }
+    if !(s.copy is .AppImage { .. }) {
+        if !there(s.tool()) { return .Unavailable { why: "This copy of Perigee came without it." } }
+        // Its place changes every time from here, so a link to it would soon break.
+        if s.me.starts_with("/Volumes/") || s.me.contains("/AppTranslocation/") { return .Unavailable { why: "Move Perigee to Applications first." } }
+    }
+    .Absent
+}
+
+/// Adds the command. Returns what to tell the user when it worked, or why it didn't.
+pub fn add_tool(s: Setup) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    match tool_state(s) {
+        .Absent | .Installed => {}
+        .Packaged => return .Ok("It came with Perigee. Type perigee in a terminal.")
+        .Taken { path } => return .Err("Another program is already at $path, so nothing was changed.")
+        .Unavailable { why } => return .Err(why)
+        .Unknown => return .Err("Try again in a moment.")
+    }
+    if s.os == .Windows {
+        if on_windows(s, "add").is_none() { return .Err("Windows wouldn't add it. Nothing was changed.") }
+        return .Ok("Open a new terminal window and type perigee.")
+    }
+    if !place_command(s) { return .Err("Couldn't write to ${s.bin()}. Check that you're allowed to.") }
+    if can_find(s) { return .Ok("Type perigee in a terminal.") }
+    let .Some((file, line)) = shell_file(s) else { return .Ok("Add ${s.bin()} to your PATH, then type perigee in a terminal.") }
+    let text = std.sys.Fs.read_text(file) ?? ""
+    if !text.contains(line) {
+        let _ = try std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")
+        let gap = if text.is_empty() || text.ends_with("\n") { "" } else { "\n" }
+        if (try std.sys.write_text(file, "$text$gap$line\n")).is_err() { return .Ok("Add ${s.bin()} to your PATH, then type perigee in a terminal.") }
+    }
+    .Ok("Open a new terminal window and type perigee.")
+}
+
+/// Puts the link or script in place. One that's Perigee's already is replaced, which also mends a
+/// link to a copy that has moved.
+priv fn place_command(s: Setup) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if (try std.sys.Fs.make_dir_all(s.bin())).is_err() { return false }
+    let _ = try std.sys.Fs.remove(s.link())
+    if s.copy is .AppImage { path } {
+        if (try std.sys.write_text(s.link(), launcher(path))).is_err() { return false }
+        return said("chmod", ["755", s.link()]).is_some()
+    }
+    // Opening a downloaded app is allowed app by app, but macOS asks again about a program inside it
+    // that's run from a terminal. Pressing Install is the answer to that. Most copies have no mark.
+    if s.copy is .MacApp { .. } { let _ = said("/usr/bin/xattr", ["-d", "com.apple.quarantine", s.tool()]) }
+    (try std.sys.Fs.symlink(s.tool(), s.link())).is_ok()
+}
+
+/// Mends a command left behind by a copy of Perigee that has since moved. Copies someone built
+/// themselves leave it alone, so that trying one out doesn't take over the command.
+pub fn mend_tool(s: Setup) needs { std.sys.Fs, std.sys.Process } {
+    if s.os == .Windows || s.copy == .ByHand || !is_ours(s.link()) { return }
+    let right = match s.copy {
+        .AppImage { path } => (std.sys.Fs.read_text(s.link()) ?? "") == launcher(path)
+        _ => (std.sys.Fs.read_link(s.link()) ?? "") == s.tool()
+    }
+    if !right { let _ = place_command(s) }
+}
+
+pub fn drop_tool(s: Setup) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    if s.os == .Windows { return if on_windows(s, "drop").is_some() { .Ok("The perigee command is gone.") } else { .Err("Windows wouldn't remove it.") } }
+    if s.me == DEB { return .Err("It's part of the package, so it goes when Perigee does.") }
+    if !is_ours(s.link()) { return .Err("The perigee command isn't Perigee's to remove.") }
+    if (try std.sys.Fs.remove(s.link())).is_err() { return .Err("Couldn't remove ${s.link()}.") }
+    // Other programs may have come to rely on the folder being in reach.
+    if (std.sys.Fs.list(s.bin()) ?? []).is_empty() {
+        if shell_file(s) is .Some((file, line)) {
+            let text = std.sys.Fs.read_text(file) ?? ""
+            if text.contains("$line\n") { let _ = try std.sys.write_text(file, std.text.replace(text, "$line\n", "")) }
+        }
+    }
+    .Ok("The perigee command is gone.")
+}
+
+/// Whether a new terminal would find programs in `~/.local/bin`.
+priv fn can_find(s: Setup) -> bool needs { std.sys.Process } {
+    if s.shell.is_empty() { return false }
+    let out = said(s.shell, ["-lic", "printf '\\n%s\\n' \"$$PATH\""], 10_000_000_000) ?? ""
+    for l in out.lines() { for d in l.split(":") { if same_path(d, s.bin()) { return true } } }
+    false
+}
+
+/// The file a new terminal reads, and the line that makes it look in `~/.local/bin`. `.None` for a
+/// shell Perigee doesn't know.
+pub fn shell_file(s: Setup) -> Option<(str, str)> needs { std.sys.Fs } {
+    let mac = s.os == .MacOs
+    match std.path.file_name(s.shell) ?? "" {
+        // Mac terminals start a login shell, and so do agents. Linux ones don't.
+        "zsh" => .Some((std.path.join(if s.zdotdir.is_empty() { s.home } else { s.zdotdir }, if mac { ".zprofile" } else { ".zshrc" }), PATH_LINE))
+        "bash" => {
+            if !mac { return .Some((std.path.join(s.home, ".bashrc"), PATH_LINE)) }
+            // Bash reads only the first of these, so a new one would hide the others.
+            for f in [".bash_profile", ".bash_login", ".profile"] { let at = std.path.join(s.home, f); if there(at) { return .Some((at, PATH_LINE)) } }
+            .Some((std.path.join(s.home, ".bash_profile"), PATH_LINE))
+        }
+        "fish" => .Some((std.path.join(s.home, ".config/fish/conf.d/perigee.fish"), FISH_LINE))
+        _ => .None
+    }
+}
+
+/// Reads or changes the user's own `Path` on Windows. Entries such as `%USERPROFILE%\bin` are kept
+/// as they're written, and open windows are told, so new terminals see it straight away.
+priv fn on_windows(s: Setup, what: str) -> Option<str> needs { std.sys.Process } {
+    let dir = std.text.replace(std.path.join(s.dir(), "bin"), "/", "\\")
+    said("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", windows_script(dir, what)], 60_000_000_000)
+}
+
+pub fn windows_script(dir: str, what: str) -> str {
+    let head = "$$ErrorActionPreference = 'Stop'; $$dir = '${std.text.replace(dir, "'", "''")}'; $$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); $$old = [string]$$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); $$parts = @($$old -split ';' | Where-Object { $$_ }); $$has = $$parts -contains $$dir; "
+    let tell = "[Environment]::SetEnvironmentVariable('PERIGEE_TOLD', $$null, 'User'); 'done'"
+    match what {
+        "add" => "${head}if (!$$has) { $$k.SetValue('Path', (($$parts + $$dir) -join ';'), 'ExpandString') }; $tell"
+        "drop" => "${head}if ($$has) { $$k.SetValue('Path', (($$parts | Where-Object { $$_ -ne $$dir }) -join ';'), 'ExpandString') }; $tell"
+        _ => "${head}if ($$has) { 'yes' } else { 'no' }"
+    }
+}

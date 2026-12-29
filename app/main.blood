@@ -3,6 +3,7 @@ namespace perigee.app
 
 const W: f32 = 1180.0
 const H: f32 = 760.0
+const HOME_PAGE: str = "https://github.com/rkeshs/perigee"
 /// Half a blink, as on a Mac. The library's own field has a cursor that never blinks.
 const BLINK: std.time.Duration = std.time.millis(530)
 const STALE: str = "Couldn't reach skills.sh, so this is the list from before."
@@ -14,6 +15,7 @@ struct Shelf { at: i64 = 0, hits: Vec<perigee.core.Hit> = [] }
 struct App {
     /// How this copy of Perigee was installed.
     copy: perigee.core.Copy = .ByHand
+    setup: perigee.core.Setup
     /// Set once a new version is in place, to close this one.
     leaving: bool = false
     newer_at: u64 = 0
@@ -21,8 +23,8 @@ struct App {
     s: Scene
     home: str
     config: str
-    /// The last change, for Undo.
-    last: perigee.core.Change = perigee.core.Change {}
+    /// The number of this window's last change, for Undo.
+    last: i64 = 0
     asked_faces: Vec<str> = []
     waiting: u64 = 0
     /// Pictures still coming. Nothing waits for these.
@@ -88,17 +90,8 @@ priv fn show_hits(mut m: Model, move hits: Vec<perigee.core.Hit>) {
     if !m.hits.is_empty() { m.todo.push(.About(0)) }
 }
 
-priv fn settings_file(config: str) -> str { std.path.join(config, "perigee/settings.json") }
-
-priv fn load_settings(config: str) -> Option<Settings> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(settings_file(config)) ?? ""
-    if text.is_empty() { return .None }
-    (try std.json.decode<Settings>(text)).ok()
-}
-
 priv fn save_settings(mut m: Model, config: str) needs { std.sys.Fs } {
-    let _ = try std.sys.Fs.make_dir_all(std.path.join(config, "perigee"))
-    if (try std.sys.write_text(settings_file(config), std.json.encode_pretty<Settings>(m.set))).is_err() { m.say("Couldn't save your settings.", true, false) }
+    if !perigee.core.save_settings(m.set, config) { m.say("Couldn't save your settings.", true, false) }
 }
 
 /// Asks for a folder with the system's own picker. `.None` when it's cancelled.
@@ -132,6 +125,7 @@ priv fn load_icons(mut sh: ui.Window, dir: str) -> Icons needs { ui.WindowHost, 
         refresh: picture(mut sh, "$dir/refresh-cw.png"), settings: picture(mut sh, "$dir/settings-2.png"), search: picture(mut sh, "$dir/search.png")
         plus: picture(mut sh, "$dir/plus.png"), alert: picture(mut sh, "$dir/circle-alert.png"), check: picture(mut sh, "$dir/check.png")
         trash: picture(mut sh, "$dir/trash-2.png"), x: picture(mut sh, "$dir/x.png"), back: picture(mut sh, "$dir/arrow-left.png"), claude: picture(mut sh, "$dir/claude-code.png")
+        star: picture(mut sh, "$dir/star.png"), terminal: picture(mut sh, "$dir/terminal.png"), trae: picture(mut sh, "$dir/trae.png"), codebuddy: picture(mut sh, "$dir/codebuddy.png")
         codex: picture(mut sh, "$dir/codex.png"), opencode: picture(mut sh, "$dir/opencode.png"), cursor: picture(mut sh, "$dir/cursor.png"), gemini: picture(mut sh, "$dir/gemini.png")
     }
 }
@@ -183,36 +177,21 @@ priv fn assets_dir() -> str needs { std.sys.Fs, std.sys.Process } {
 /// Matches the Dock icon to the theme. If it can't, the usual icon stays.
 priv fn show_in_dock(dir: str, light: bool) needs { perigee.system.Sys } { let _ = perigee.system.set_icon("$dir/${if light { "dock-light.png" } else { "dock-dark.png" }}") }
 
-priv fn agents_here(home: str) -> Vec<u64> needs { std.sys.Fs } {
-    let out: Vec<u64> = []
-    let marks: [str; 5] = [".claude", ".codex", ".config/opencode", ".cursor", ".gemini"]
-    for i in 0..5u64 { if std.sys.Fs.exists(std.path.join(home, marks[i])) ?? false { out.push(i) } }
+/// The agents to list on the first run: the best known ones that read the shared folder, and any
+/// that need their own links.
+priv fn agents_here(home: str, using: Vec<u64>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if using.contains(perigee.core.CLAUDE) { out.push(perigee.core.AGENTS[perigee.core.CLAUDE].name.clone()) }
+    for (mark, name) in [(".codex", "Codex"), (".config/opencode", "OpenCode"), (".cursor", "Cursor"), (".gemini", "Gemini CLI")] {
+        if std.sys.Fs.exists(std.path.join(home, mark)) ?? false { out.push(name.clone()) }
+    }
+    for a in using { if a != perigee.core.CLAUDE { out.push(perigee.core.AGENTS[a].name.clone()) } }
     out
 }
 
 priv fn targets(m: Model, places: Vec<u64>) -> Vec<perigee.core.Target> {
     let out: Vec<perigee.core.Target> = []
-    for p in places { if p < m.places.len() { out.push(m.places[p].target(p == 0)) } }
-    out
-}
-
-/// The skill's own record in a place.
-priv fn record_in(m: Model, place: u64, name: str) -> Option<perigee.core.Skill> {
-    for s in m.places[place].skills { if s.name == name { return .Some(s.clone()) } }
-    .None
-}
-
-/// One item for each version a skill is pinned to, since those need different files.
-priv fn items_for(m: Model, name: str, places: Vec<u64>) -> Vec<Item> {
-    let out: Vec<Item> = []
-    for p in places {
-        let .Some(s) = record_in(m, p, name) else { continue }
-        if s.origin.source.is_empty() { continue }
-        let w = perigee.core.Wanted { source: s.origin.source.clone(), name: name.clone(), hint: s.origin.path.clone(), pin: s.origin.pinned.clone() }
-        let found = false
-        for i in 0..out.len() { if out[i].want == w { out[i].targets.push(m.places[p].target(p == 0)); found = true } }
-        if !found { out.push(Item { targets: [m.places[p].target(p == 0)], want: w }) }
-    }
+    for p in places { if p < m.places.len() { out.push(m.places[p].target()) } }
     out
 }
 
@@ -239,21 +218,23 @@ priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.s
     let at_step: u64 = 0
     let quiet_turns: u64 = 0
     let screen: str = if args.len() > 3 { args[3].clone() } else { "" }
-    let kept = load_settings(config)
-    let m = Model { first_run: kept.is_none() && (args.is_empty() || driven), set: (kept ?? Settings {}).modern() }
+    let kept = perigee.core.load_settings(config)
+    let m = Model { first_run: kept.is_none() && (args.is_empty() || driven), set: kept ?? perigee.core.Settings {}, using: perigee.core.agents_in_use(home) }
     if !args.is_empty() && !driven { m.set.folders = [args[0].clone()] }
     if !shot.is_empty() { m.set.system = false; m.set.light = screen.contains("light") }
     m.os_dark = system_dark()
     if screen.contains("first") { m.first_run = true }
     let mac = std.os.target() == .MacOs
-    let s = Scene { look: Look.of(m.is_light()), icons: Icons {}, art: Art {}, faces: [], top: top_space(std.os.target()), mac, agents: if m.first_run { agents_here(home) } else { [] }, likely: if m.first_run { perigee.core.likely_folder(home) } else { .None }, home: home.clone(), reveal: reveal_label(std.os.target()), page: Page {} }
+    let s = Scene { look: Look.of(m.is_light()), icons: Icons {}, art: Art {}, faces: [], top: top_space(std.os.target()), mac, agents: if m.first_run { agents_here(home, m.using) } else { [] }, likely: if m.first_run { perigee.core.likely_folder(home) } else { .None }, home: home.clone(), reveal: reveal_label(std.os.target()), page: Page {} }
     let me = own_path()
     let uninstaller = std.sys.Fs.exists(std.path.join(std.path.parent(me) ?? "", "unins000.exe")) ?? false
     let copy = perigee.core.copy_of(me, std.sys.Env.var("APPIMAGE") ?? "", std.os.target(), uninstaller)
-    let app = App { copy, m, s, home, config, base: base.clone(), shelf: load_shelf(base) }
-    let _ = app.m.take(look(app.m.set, app.home))
+    let shell = std.sys.Env.var("SHELL") ?? (if mac { "/bin/zsh" } else { "/bin/bash" })
+    let setup = perigee.core.Setup { copy: copy.clone(), me, home: home.clone(), shell, zdotdir: std.sys.Env.var("ZDOTDIR") ?? "", os: std.os.target() }
+    let app = App { copy, setup, m, s, home, config, base: base.clone(), shelf: load_shelf(base) }
+    let _ = app.m.take(perigee.core.look(app.m.set, app.home, app.m.using))
     if !app.m.first_run { app.m.todo.push(.Check) }
-    tidy(base)
+    perigee.core.tidy(base)
     let dir = assets_dir()
     let r = if shot.is_empty() && !driven { ui.app.Runner.open<ui.app.Main, Msg>() } else { ui.app.Runner.open_headless<ui.app.Main, Msg>() }
     // Each kind of work has its own queue, so a long update check never holds up a search.
@@ -336,7 +317,7 @@ priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.s
             }
             // A quick look for projects and skills that changed outside Perigee.
             if app.m.set.auto && !app.m.first_run && app.m.busy.is_empty() && now >= app.look_at && shot.is_empty() {
-                let fresh = look(app.m.set, app.home)
+                let fresh = perigee.core.look(app.m.set, app.home, app.m.using)
                 let took = std.sys.Clock.now() - now
                 app.look_at = now + std.num.max(1_800_000_000, took * 40)
                 if fresh != app.m.places { taken(mut app, move fresh); app.m.todo.push(.Check); r.invalidate_all() }
@@ -381,9 +362,9 @@ priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.s
             if !todo.is_empty() { r.invalidate_all() }
             for t in move todo {
                 match move t {
-                    .Look => taken(mut app, look(app.m.set, app.home))
+                    .Look => taken(mut app, perigee.core.look(app.m.set, app.home, app.m.using))
                     .Check => { app.turn += 1; app.m.checking = true; app.waiting += 1; let _ = slow.try_send(.Check { turn: app.turn, places: app.m.places.clone() }) }
-                    .ChooseFolder => { if choose_folder(if app.m.set.folders.is_empty() { app.home } else { app.m.set.folders[0] }) is .Some(f) { offer(mut app.m, f) } }
+                    .ChooseFolder => { if choose_folder(if app.m.set.folders.is_empty() { app.home } else { app.m.set.folders[0] }) is .Some(f) { picked(mut app, f) } }
                     .UseLikely => { if app.s.likely is .Some((f, _)) { offer(mut app.m, f.clone()) } }
                     .Offer(f) => offer(mut app.m, f)
                     .Reveal(path) => { if !reveal(path) { app.m.say("Couldn't open the folder.", true, false) } }
@@ -420,38 +401,41 @@ priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.s
                         }
                     }
                     .Install { source, name, path, pin, places } => {
-                        let it = Item { targets: targets(app.m, places), want: perigee.core.Wanted { source, name: name.clone(), hint: path, pin } }
+                        let it = perigee.core.Item { targets: targets(app.m, places), want: perigee.core.Wanted { source, name: name.clone(), hint: path, pin } }
                         let place = if places.len() == 1 && places[0] != 0 { " in ${app.m.places[places[0]].name}" } else { " globally" }
                         begin(mut app, hands, stop, .Install, [it], "Installing $name", "Installed $name$place")
                     }
                     .Update { names, sure, at } => {
                         let edited: Vec<str> = []
-                        let items: Vec<Item> = []
+                        let items: Vec<perigee.core.Item> = []
                         for n in names {
                             let .Some(i) = app.m.row(n) else { continue }
                             let old: Vec<u64> = if at is .Some(p) { [p] } else { app.m.rows[i].old.clone() }
-                            for p in old { if record_in(app.m, p, n) is .Some(k) { if perigee.core.edited(app.m.places[p].target(p == 0), k) == .Some(true) && !edited.contains(n) { edited.push(n.clone()) } } }
-                            for it in items_for(app.m, n, old) { items.push(it.clone()) }
+                            for p in old { if app.m.places[p].skill(n) is .Some(k) { if perigee.core.edited(app.m.places[p].target(), k) == .Some(true) && !edited.contains(n) { edited.push(n.clone()) } } }
+                            for it in perigee.core.items_for(app.m.places, n, old) { items.push(it.clone()) }
                         }
                         if !edited.is_empty() && !sure { app.m.ask = .Some(.Overwrite { names, edited, at }); continue }
                         let n = items.len()
                         if n > 0 { begin(mut app, hands, stop, .Update, items, if names.len() == 1 { "Updating ${names[0]}" } else { "Updating ${names.len()} skills" }, if names.len() == 1 { let p: Vec<u64> = []; if app.m.row(names[0]) is .Some(i) { p = if at is .Some(one) { [one] } else { app.m.rows[i].old.clone() } }; "Updated ${names[0]} ${if p.len() == 1 { if p[0] == 0 { "globally" } else { "in ${app.m.places[p[0]].name}" } } else { "in ${say_places(p)}" }}" } else { "" }) }
                     }
                     .Restore { place, names } => {
-                        let items: Vec<Item> = []
-                        for n in names { for it in items_for(app.m, n, [place]) { items.push(it.clone()) } }
+                        let items: Vec<perigee.core.Item> = []
+                        for n in names { for it in perigee.core.items_for(app.m.places, n, [place]) { items.push(it.clone()) } }
                         if items.is_empty() { app.m.say("The project doesn't say where to get it from.", true, false); continue }
                         begin(mut app, hands, stop, .Install, items, if names.len() == 1 { "Restoring ${names[0]}" } else { "Restoring ${names.len()} skills" }, if names.len() == 1 { "Restored ${names[0]}" } else { "" })
                     }
                     .Remove { name, places } => {
-                        let it = Item { targets: targets(app.m, places), want: perigee.core.Wanted { source: "", name: name.clone() } }
+                        let it = perigee.core.Item { targets: targets(app.m, places), want: perigee.core.Wanted { source: "", name: name.clone() } }
                         let place = if places.len() == 1 { " from ${if places[0] == 0 { "Global" } else { app.m.places[places[0]].name.clone() }}" } else { " from ${say_places(places)}" }
                         begin(mut app, hands, stop, .Remove, [it], "Removing $name", "Removed $name$place")
                     }
                     .Fix { name } => {
                         if app.m.row(name) is .Some(i) {
-                            let it = Item { targets: targets(app.m, app.m.rows[i].hidden.clone()), want: perigee.core.Wanted { source: "", name: name.clone() } }
-                            begin(mut app, hands, stop, .Fix, [it], "Fixing $name", "Claude Code can see $name now")
+                            let at = targets(app.m, app.m.rows[i].hidden.clone())
+                            // Only what the card named, though a project may have room for others.
+                            for t in mut at { let named: Vec<u64> = []; for a in t.agents { if app.m.rows[i].shut_out.contains(a) { named.push(a) } }; t.agents = move named }
+                            let it = perigee.core.Item { targets: at, want: perigee.core.Wanted { source: "", name: name.clone() } }
+                            begin(mut app, hands, stop, .Fix, [it], "Fixing $name", "${perigee.core.name_agents(app.m.rows[i].shut_out)} can use $name now")
                         }
                     }
                     .GetGit => { if !get_git() { app.m.say("Get Git from git-scm.com, then come back here.", false, false) } else if std.os.target() == .MacOs { app.m.say("Follow Apple's installer, then come back here.", false, false) } }
@@ -465,13 +449,15 @@ priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.s
                     }
                     .Stop => { let _ = stop.try_send(true) }
                     .Undo => {
-                        if app.last.steps.is_empty() { app.m.say("There's nothing to undo.", false, false) }
-                        if !app.last.steps.is_empty() {
+                        if app.last == 0 { app.m.say("There's nothing to undo.", false, false) }
+                        else {
                             app.m.busy = "Undoing"
                             app.waiting += 1
-                            let _ = hands.try_send(.Undo { change: std.mem.replace(mut app.last, perigee.core.Change {}) })
+                            let _ = hands.try_send(.Undo { id: std.mem.replace(mut app.last, 0) })
                         }
                     }
+                    .Tool(act) => { app.waiting += 1; let _ = quick.try_send(.Tool { act, setup: app.setup.clone() }) }
+                    .Star => { if !browse(HOME_PAGE) { app.m.say("It's at github.com/rkeshs/perigee.", false, false) } }
                     .Save => {
                         save_settings(mut app.m, app.config)
                     }
@@ -495,6 +481,9 @@ priv fn run() -> u8 needs { ui.WindowHost, perigee.system.Sys, std.sys.Fs, std.s
                     let ok = true
                     if step.starts_with("wait ") { std.sys.Clock.sleep(std.time.millis(std.num.parse_i64(step[5..step.len()]) ?? 0)) }
                     else if step == "quit" { r.request_quit() }
+                    else if step == "add tool" { app.m.act(.AddTool); r.invalidate_all() }
+                    else if step == "drop tool" { app.m.act(.DropTool); r.invalidate_all() }
+                    else if step.starts_with("pick ") { picked(mut app, step[5..step.len()].clone()); r.invalidate_all() }
                     else if step == "say" { std.sys.Stdio.eprintln(app.m.summary()) }
                     else if step.starts_with("shot ") { let _ = r.with_window(ui.app.MAIN) { mut sh => ok = sh.screenshot(step[5..step.len()]) } }
                     else { let _ = r.with_window(ui.app.MAIN) { mut sh => ok = press(sh, step) } }
@@ -553,7 +542,7 @@ priv fn serve(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, stop: s
     while true { match try jobs.recv() { .Ok(job) => { let _ = done.send(work(move job, base, done, stop)) }, .Err(_) => return } }
 }
 
-priv fn begin(mut app: App, hands: std.sync.Channel<Job>, stop: std.sync.Channel<bool>, verb: Verb, move items: Vec<Item>, busy: str, saying: str) {
+priv fn begin(mut app: App, hands: std.sync.Channel<Job>, stop: std.sync.Channel<bool>, verb: perigee.core.Verb, move items: Vec<perigee.core.Item>, busy: str, saying: str) {
     app.m.busy = busy.clone()
     let names: Vec<str> = []
     for it in items { if !names.contains(it.want.name) { names.push(it.want.name.clone()) } }
@@ -565,11 +554,41 @@ priv fn begin(mut app: App, hands: std.sync.Channel<Job>, stop: std.sync.Channel
     let _ = hands.try_send(.Change { verb, items, saying: saying.clone() })
 }
 
+/// Takes in a folder someone picked: one project is added straight away, and several are listed so
+/// they can leave some out.
+priv fn picked(mut app: App, folder: str) needs { std.sys.Fs } {
+    let found = perigee.core.projects_of(folder)
+    if found.is_empty() { app.m.say("Couldn't open that folder.", true, false); return }
+    if found.len() > 1 || !perigee.core.same_path(found[0], folder) {
+        let here = true
+        for p in found { if perigee.core.place_at(app.m.places, p).is_none() { here = false } }
+        if here && !app.m.first_run { app.m.offer = .None; app.m.say("Every project in ${std.path.file_name(folder) ?? folder} is already here.", false, false) } else { offer(mut app.m, folder) }
+        return
+    }
+    let name = std.path.file_name(folder) ?? folder.clone()
+    let set = app.m.set.clone()
+    let places = perigee.core.look(set, app.home, app.m.using)
+    let known = perigee.core.place_at(places, folder).is_some()
+    if !known {
+        set.let_in(folder)
+        places = perigee.core.look(set, app.home, app.m.using)
+        if perigee.core.place_at(places, folder).is_none() { set.add_folder(folder, found); places = perigee.core.look(set, app.home, app.m.using) }
+    }
+    let .Some(at) = perigee.core.place_at(places, folder) else { app.m.say("Couldn't open that folder.", true, false); return }
+    app.m.set = move set
+    app.m.offer = .None
+    app.m.first_run = false
+    let _ = app.m.take(move places)
+    app.m.act(.Open(.One(at)))
+    if !known { app.m.todo.push(.Save); app.m.todo.push(.Check) }
+    app.m.say(if !known { "Added $name" } else if app.m.from_folder(folder) is .Some(f) { "$name is already here, from ${short_path(f, app.home)}" } else { "$name is already here" }, false, false)
+}
+
 /// Lists a folder's projects for the user to tick. Ones they left out before stay unticked.
 priv fn offer(mut m: Model, folder: str) needs { std.sys.Fs } {
     let found = perigee.core.find_projects(folder)
     let off: Vec<str> = []
-    for p in found { if m.set.hidden.contains(p) { off.push(p.clone()) } }
+    for p in found { if m.set.leaves_out(p) { off.push(p.clone()) } }
     m.offer = .Some(Offer { folder: folder.clone(), found, off })
 }
 
@@ -673,6 +692,10 @@ priv fn finish(mut app: App, move d: Done) needs { std.sys.Fs, std.sys.Clock, st
             if back { app.m.say("Git is here now, so everything works.", false, false); app.m.todo.push(.Check) }
         }
         .Step { name, ended } => app.m.step(name, ended)
+        .Tool { state, text, bad } => {
+            app.m.tool = state
+            if !text.is_empty() { app.m.tool_busy = false; app.m.say(text, bad, false) }
+        }
         .Newer { asked } => {
             app.m.asked = .Some(asked.is_some())
             if asked is .Some(r) { app.m.newest = r.is_none(); app.m.fresh = r }
@@ -682,32 +705,31 @@ priv fn finish(mut app: App, move d: Done) needs { std.sys.Fs, std.sys.Clock, st
             let trouble = if why.is_empty() { perigee.core.swap_in(ready, app.copy) } else { why }
             if trouble.is_empty() { app.leaving = true } else { app.m.say(trouble, true, false) }
         }
-        .Changed { left, verb, saying, change, copies, worked, failed, why } => {
+        .Changed { left, verb, saying, id, copies, worked, failed, why } => {
             app.m.busy = ""
             app.m.busy_at = .None
             app.m.busy_from = ""
             app.m.progress = .None
             app.m.restoring = .None
-            if !change.steps.is_empty() { app.last = move change }
+            if id != 0 { app.last = id }
             if verb == .Update || verb == .Install { app.m.freshen(copies) }
-            let _ = app.m.take(look(app.m.set, app.home))
-            let can_undo = !worked.is_empty()
+            let _ = app.m.take(perigee.core.look(app.m.set, app.home, app.m.using))
+            let can_undo = !worked.is_empty() && id != 0
             if failed.is_empty() {
-                let past = match verb { .Install => "Restored", .Update => "Updated", .Remove => "Removed", .Fix => "Fixed" }
-                let what = if saying.is_empty() { "$past ${count(worked.len(), "skill", "skills")}" } else { saying }
+                let what = if saying.is_empty() { "${verb.past()} ${count(worked.len(), "skill", "skills")}" } else { saying }
                 app.m.say(if left > 0 { "$what, then stopped. ${count(left, "is", "are")} left." } else { what }, false, can_undo)
             } else {
                 app.m.say(if worked.is_empty() { why } else { "${worked.len()} done, but ${failed[0]}${if failed.len() > 1 { " and ${failed.len() - 1} more" } else { "" }} failed. $why" }, true, can_undo)
             }
         }
-        .Undone { all } => {
+        .Undone { how } => {
             app.m.busy = ""
             app.m.busy_at = .None
             app.m.busy_from = ""
             app.m.progress = .None
             app.m.restoring = .None
-            let _ = app.m.take(look(app.m.set, app.home))
-            app.m.say(if all { "Undone" } else { "Some of it couldn't be put back" }, !all, false)
+            let _ = app.m.take(perigee.core.look(app.m.set, app.home, app.m.using))
+            app.m.say(match how { .All => "Undone", .Partly => "Some of it couldn't be put back", .Nothing => "There's nothing to undo.", .MovedOn => "Something newer has changed since, so this can't be undone.", .Busy => perigee.core.Problem.Busy.message() }, how != .All && how != .Nothing, false)
             app.m.todo.push(.Check)
         }
     }

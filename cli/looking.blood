@@ -1,0 +1,154 @@
+/// The commands that only look.
+namespace perigee.cli
+
+/// One place that has a skill, or lists it without having it.
+@derive(std.Json)
+struct Spot {
+    project: str
+    path: str
+    global: bool
+    /// Listed by the project, but not on this computer.
+    missing: bool
+    /// The version it's kept at, if it's kept at one.
+    pinned: str
+    /// Agents that can't use it here until `perigee fix` adds their links.
+    cannot_use: Vec<str>
+}
+
+@derive(std.Json)
+struct Found { name: str, description: str, source: str, places: Vec<Spot> }
+
+pub fn Desk.found(d: Desk, name: str, at: Vec<u64>) -> Found needs { std.sys.Fs } {
+    let out = Found { name: name.clone(), description: "", source: "", places: [] }
+    for i in at {
+        let p = d.places[i]
+        let .Some(s) = p.skill(name) else { continue }
+        if out.source.is_empty() { out.source = s.origin.source.clone() }
+        if out.description.is_empty() { out.description = perigee.core.describe(p, s) }
+        let shut: Vec<str> = []
+        for a in p.shut_out(s) { if d.using.contains(a) { shut.push(perigee.core.AGENTS[a].name.clone()) } }
+        out.places.push(Spot { project: p.name.clone(), path: p.path.clone(), global: p.global, missing: s.missing(), pinned: s.origin.pinned.clone(), cannot_use: shut })
+    }
+    out
+}
+
+pub fn list(mut d: Desk) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    // A project can be named without `--project` here, since nothing else could be meant.
+    for w in d.a.words.clone() { d.a.projects.push(w.clone()) }
+    let at = match d.scope() { .Ok(l) => l, .Err(why) => return sorry(d.a.json, why, MISUSED) }
+    let names = d.skills(at)
+    if d.a.json {
+        let all: Vec<Found> = []
+        for n in names { all.push(d.found(n, at)) }
+        say(std.json.encode_pretty<Vec<Found>>(all))
+        return FINE
+    }
+    if names.is_empty() { say("No skills here yet."); return FINE }
+    let rows: Vec<(str, str)> = []
+    for n in names {
+        let there: Vec<str> = []
+        for i in at { if d.places[i].skill(n) is .Some(s) { there.push(if s.missing() { "${d.places[i].name} (missing)" } else { d.places[i].name.clone() }) } }
+        rows.push((n.clone(), std.text.join(there, ", ")))
+    }
+    table(rows)
+    FINE
+}
+
+pub fn where_is(d: Desk) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if d.a.words.len() != 1 { return sorry(d.a.json, "Which skill? For example: perigee where frontend-design", MISUSED) }
+    let f = d.found(d.a.words[0], d.every())
+    if d.a.json { say(std.json.encode_pretty<Found>(f)); return if f.places.is_empty() { FAILED } else { FINE } }
+    if f.places.is_empty() { return sorry(false, "You don't have a skill called ${f.name}. To look for it online: perigee search ${f.name}", FAILED) }
+    let rows: Vec<(str, str)> = []
+    for s in f.places {
+        let note = if s.missing { "  (missing)" } else if !s.cannot_use.is_empty() { "  (${std.text.join(s.cannot_use, ", ")} can't use it)" } else { "" }
+        rows.push((s.project.clone(), "${s.path}$note"))
+    }
+    table(rows)
+    FINE
+}
+
+@derive(std.Json)
+struct Old { name: str, source: str, project: str, path: str, global: bool }
+
+@derive(std.Json)
+struct Checked { outdated: Vec<Old>, could_not_check: Vec<Old> }
+
+/// Which skills are behind in these places, and which couldn't be checked, as a place's number and
+/// a name.
+pub fn Desk.behind(d: Desk, at: Vec<u64>, only: str) -> (Vec<(u64, str)>, Vec<(u64, str)>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let some: Vec<perigee.core.Place> = []
+    for i in at {
+        let p = d.places[i].clone()
+        if !only.is_empty() { p.skills = if p.skill(only) is .Some(s) { [s.clone()] } else { [] } }
+        some.push(move p)
+    }
+    let old: Vec<(u64, str)> = []
+    let lost: Vec<(u64, str)> = []
+    for f in perigee.core.check_updates(some, std.path.join(d.base, "repos")) {
+        let spot = (at[f.place], some[f.place].skills[f.skill].name.clone())
+        match f.state { .Outdated => old.push(move spot), .Unknown => lost.push(move spot), .Current => {} }
+    }
+    (old, lost)
+}
+
+pub fn Desk.olds(d: Desk, spots: Vec<(u64, str)>) -> Vec<Old> {
+    let out: Vec<Old> = []
+    for (i, n) in spots {
+        let source = if d.places[i].skill(n) is .Some(s) { s.origin.source.clone() } else { "" }
+        out.push(Old { name: n.clone(), source, project: d.places[i].name.clone(), path: d.places[i].path.clone(), global: d.places[i].global })
+    }
+    out
+}
+
+/// Groups spots by skill: each name with the places it's in.
+pub fn by_name(spots: Vec<(u64, str)>) -> Vec<(str, Vec<u64>)> {
+    let out: Vec<(str, Vec<u64>)> = []
+    for (i, n) in spots {
+        let known = false
+        for k in 0..out.len() { if out[k].0 == n { out[k].1.push(i); known = true } }
+        if !known { out.push((n.clone(), [i])) }
+    }
+    out.sort_by({ (a: (str, Vec<u64>), b: (str, Vec<u64>)) -> Ordering => a.0.cmp(b.0) })
+    out
+}
+
+pub fn outdated(mut d: Desk) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+    for w in d.a.words.clone() { d.a.projects.push(w.clone()) }
+    let at = match d.scope() { .Ok(l) => l, .Err(why) => return sorry(d.a.json, why, MISUSED) }
+    if !perigee.core.has_git() { return sorry(d.a.json, perigee.core.Problem.NoGit.message(), FAILED) }
+    let (old, lost) = d.behind(at, "")
+    if d.a.json { say(std.json.encode_pretty<Checked>(Checked { outdated: d.olds(old), could_not_check: d.olds(lost) })); return FINE }
+    let rows: Vec<(str, str)> = []
+    for (n, l) in by_name(old) { rows.push((n.clone(), d.names(l))) }
+    if rows.is_empty() { say(if lost.is_empty() { "Everything is up to date." } else { "Nothing else is out of date." }) } else { table(rows) }
+    if !lost.is_empty() {
+        let names: Vec<str> = []
+        for (n, _) in by_name(lost) { names.push(n.clone()) }
+        std.sys.Stdio.eprintln("Couldn't check: ${std.text.join(names, ", ")}")
+    }
+    FINE
+}
+
+@derive(std.Json)
+struct Result_ { name: str, source: str, installs: u64, installed: bool }
+
+pub fn search(d: Desk) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let words = std.text.join(d.a.words, " ")
+    if words.trim().is_empty() { return sorry(d.a.json, "What for? For example: perigee search code review", MISUSED) }
+    let repo = perigee.core.repo_in(words)
+    let hits = match repo { .Some(r) => perigee.core.skills_in(r, std.path.join(d.base, "repos")), .None => perigee.core.search(words) }
+    let .Some(found) = hits else { return sorry(d.a.json, if repo is .Some(r) { "Couldn't open $r. Check the spelling and your connection." } else { "Couldn't reach skills.sh. Check your connection." }, FAILED) }
+    let out: Vec<Result_> = []
+    for h in found {
+        let have = false
+        for p in d.places { if p.skill(h.name) is .Some(s) { if s.on_disk() && s.origin.source == h.source { have = true } } }
+        out.push(Result_ { name: h.name.clone(), source: h.source.clone(), installs: h.installs, installed: have })
+    }
+    if d.a.json { say(std.json.encode_pretty<Vec<Result_>>(out)); return FINE }
+    if out.is_empty() { say("Nothing found."); return FINE }
+    let rows: Vec<(str, str)> = []
+    for h in out { rows.push((h.name.clone(), "${h.source}${if h.installs > 0 { ", ${h.installs} installs" } else { "" }}${if h.installed { ", installed" } else { "" }}")) }
+    table(rows)
+    FINE
+}

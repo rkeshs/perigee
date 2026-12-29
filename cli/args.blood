@@ -1,0 +1,69 @@
+/// Reading what was typed.
+namespace perigee.cli
+
+@derive(Eq, Show)
+pub struct Asked {
+    /// The command, such as `list`. Empty when none was given.
+    verb: str = ""
+    /// Everything after it that isn't an option.
+    words: Vec<str> = []
+    projects: Vec<str> = []
+    global: bool = false
+    everywhere: bool = false
+    all: bool = false
+    json: bool = false
+    yes: bool = false
+    overwrite: bool = false
+    help: bool = false
+    version: bool = false
+}
+
+/// Reads the arguments, or says what's wrong with them.
+pub fn read_args(args: Vec<str>) -> Result<Asked, str> {
+    let a = Asked {}
+    let i: u64 = 0
+    let plain = false
+    while i < args.len() {
+        let w = args[i].clone()
+        i += 1
+        if plain || !w.starts_with("-") || w == "-" {
+            if a.verb.is_empty() { a.verb = w } else { a.words.push(w) }
+            continue
+        }
+        match w {
+            "--" => plain = true
+            "--global" | "-g" => a.global = true
+            "--everywhere" => a.everywhere = true
+            "--all" => a.all = true
+            "--json" => a.json = true
+            "--yes" | "-y" => a.yes = true
+            "--overwrite" => a.overwrite = true
+            "--help" | "-h" => a.help = true
+            "--version" | "-V" => a.version = true
+            "--project" | "-p" => {
+                if i >= args.len() || args[i].starts_with("--") { return .Err("$w needs a project's name or folder.") }
+                a.projects.push(args[i].clone())
+                i += 1
+            }
+            _ => {
+                if w.starts_with("--project=") && w.len() > 10 { a.projects.push(w[10..w.len()].clone()) }
+                else { return .Err("There's no option called $w.") }
+            }
+        }
+    }
+    if a.everywhere && (a.global || !a.projects.is_empty()) { return .Err("--everywhere already covers --global and --project.") }
+    .Ok(a)
+}
+
+test "reads commands, options and places in any order" {
+    let .Ok(a) = read_args(["install", "--json", "o/r", "tidy", "-p", "shop", "--project=../blog", "-y", "--global"]) else { assert false; return }
+    assert a == Asked { verb: "install", words: ["o/r", "tidy"], projects: ["shop", "../blog"], global: true, json: true, yes: true }
+}
+
+test "says what's wrong instead of guessing" {
+    assert read_args(["list", "--jsn"]) == .Err("There's no option called --jsn.")
+    assert read_args(["remove", "x", "--project"]).is_err() && read_args(["remove", "x", "--project", "--yes"]).is_err()
+    assert read_args(["remove", "x", "--everywhere", "--global"]).is_err()
+    let .Ok(a) = read_args(["where", "--", "--odd"]) else { assert false; return }
+    assert a.words == ["--odd"]
+}
