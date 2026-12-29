@@ -127,9 +127,9 @@ pub fn Desk.find(mut d: Desk, word: str) -> Result<u64, str> needs { std.sys.Fs 
         return .Err("There are ${named.len()} projects called $word. Give the folder instead: ${std.text.join(paths, ", ")}")
     }
     let at = std.sys.Fs.resolve(word) ?? ""
-    if at.is_empty() || (std.sys.Fs.list(at) ?? []).is_empty() && !(std.sys.Fs.exists(at) ?? false) { return .Err("There's no project called $word.") }
+    if at.is_empty() || (try std.sys.Fs.list(at)).is_err() { return .Err("There's no project called $word.") }
     // `.` from inside a project means that project.
-    if word == "." { if project_here() is .Some(p) { at = p } }
+    if word == "." { if project_here() is .Some(p) { if !perigee.core.same_path(p, d.home) { at = p } } }
     if perigee.core.same_path(at, d.home) { return .Err("That's your home folder. Use --global for it.") }
     if perigee.core.place_at(d.places, at) is .Some(i) { return .Ok(i) }
     d.places.push(perigee.core.read_project(at, d.using))

@@ -121,6 +121,7 @@ pub fn update(mut d: Desk) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Proc
     let at = match d.scope() { .Ok(l) => l, .Err(why) => return sorry(d.a.json, why, MISUSED) }
     if !perigee.core.has_git() { return sorry(d.a.json, perigee.core.Problem.NoGit.message(), FAILED) }
     for n in d.a.words { let have = false; for i in at { if d.places[i].skill(n).is_some() { have = true } }; if !have { return sorry(d.a.json, "There's no skill called $n there.", FAILED) } }
+    for n in d.a.words { if d.found(n, at).source.is_empty() { return sorry(d.a.json, "$n was made by hand, so there's nowhere to update it from.", FAILED) } }
     let (old, lost) = d.behind(at, if d.a.words.len() == 1 { d.a.words[0].clone() } else { "" })
     let plan = Plan { verb: .Update, what: "" }
     let names: Vec<str> = []
