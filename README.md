@@ -28,7 +28,7 @@ Find, install, update and remove skills for Claude Code, Codex, Cursor and more.
 
 Skills are folders of instructions that teach coding agents how to do something. They're easy to add and hard to keep track of: some are global, some sit inside one project, and most go out of date without telling you.
 
-Perigee is a desktop app that looks through all your projects at once and shows what you have, where it is, and what's behind. It works with Claude Code, Codex, Cursor, OpenCode and Gemini CLI.
+Perigee is a desktop app that looks through all your projects at once and shows what you have, where it is, and what's behind. It works with Claude Code, Codex, Cursor, OpenCode, Gemini CLI and more.
 
 > **Perigee** is the point in an orbit that's closest to Earth. Your skills, kept just as close.
 
@@ -36,7 +36,7 @@ Perigee is a desktop app that looks through all your projects at once and shows 
 
 ### See everything you have
 
-Pick the folder you keep your projects in, and Perigee finds the skills in all of them, next to your global ones. New projects appear by themselves, and deleted ones go away.
+Pick the folder you keep your projects in, or a single project, and Perigee finds the skills in all of them, next to your global ones. New projects appear by themselves, and deleted ones go away.
 
 ### Find something new
 
@@ -65,8 +65,23 @@ Open any file in a skill without leaving the app: formatted Markdown, plain text
   <img src="docs/read-light.webp" alt="A skill's SKILL.md file open in Perigee">
 </picture>
 
+### Use it from a terminal, or let your agents
+
+Press **Install** next to **Command line tool** in Settings, and `perigee` works in any terminal:
+
+```sh
+perigee list                                          # every skill, and where it is
+perigee where frontend-design                         # the projects that have one
+perigee outdated                                      # what has a newer version
+perigee install vercel-labs/skills find-skills -p shop
+perigee undo
+```
+
+It says what it's about to change and asks first. Add `--json` for scripts, and see `perigee --help` for the rest. The **Perigee skill**, in the same place, teaches your agents to use it.
+
 ### And the small things
 
+- **Links for the agents that need them.** Most agents read one shared folder, but Claude Code, Trae, Continue and a few others read their own. Perigee tells you when one of them can't use a skill, and fixes it.
 - **Undo** for the last install, update or removal.
 - **Restore** for skills a project lists but this computer doesn't have, such as after a fresh clone.
 - **Light and dark**, following your system if you like.
@@ -136,9 +151,10 @@ Perigee has no account and no tracking. It goes online for four things: searchin
 
 | What | Where |
 |---|---|
-| Global skills | `~/.agents/skills`, linked from `~/.claude/skills` |
-| A project's skills | `.agents/skills` in the project, linked from `.claude/skills` |
+| Global skills | `~/.agents/skills`, linked from `~/.claude/skills` and the folders of other agents that need it |
+| A project's skills | `.agents/skills` in the project, linked from `.claude/skills` and the same for other agents |
 | Lock files | `~/.agents/.skill-lock.json` and each project's `skills-lock.json` |
+| The `perigee` command, if you install it | `~/.local/bin/perigee`. On Windows, the app's own `bin` folder is added to your `Path` |
 | Replaced and removed skills | Perigee's cache folder, for a week |
 
 A skill can tell your agent to do anything you could do yourself. Read it before you install it.

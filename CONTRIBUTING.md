@@ -45,9 +45,11 @@ Run both before you open a pull request.
 | `core` | Finding projects, reading skills, installing, updating and undoing. It knows nothing about windows. |
 | `app` | The window: `model.blood` holds the state, `views.blood` draws it and `main.blood` runs it. |
 | `system` | The Dock icon, and whether the system is light or dark. |
-| `cli` | A small command for trying `core` without the window. |
+| `cli` | The `perigee` command. |
+| `skills` | The skill that teaches agents to use the command. |
 
-Two things to know:
+Three things to know:
 
 - **Try installs, updates and removals on a throwaway project.** The app changes real files.
+- **To support another agent**, add a line to `AGENTS` in `core/agents.blood`.
 - **Stay compatible with the [`skills`](https://github.com/vercel-labs/skills) command.** Both use the same lock files, so keep any field Perigee doesn't recognise.

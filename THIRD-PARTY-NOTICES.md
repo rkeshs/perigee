@@ -54,7 +54,7 @@ SOFTWARE.
 
 ## LobeHub icons
 
-The agent logos: `claude-code.png`, `codex.png`, `cursor.png`, `gemini.png` and `opencode.png`, from <https://github.com/lobehub/lobe-icons>. The licence covers the drawings. The names and logos are trademarks of their owners.
+The agent logos: `claude-code.png`, `codebuddy.png`, `codex.png`, `cursor.png`, `gemini.png`, `opencode.png` and `trae.png`, from <https://github.com/lobehub/lobe-icons>. The licence covers the drawings. The names and logos are trademarks of their owners.
 
 ```text
 MIT License
